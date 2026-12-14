@@ -105,6 +105,10 @@ impl KithEnv {
     pub fn lock_path(&self) -> PathBuf {
         self.data_dir.join("writer.lock")
     }
+
+    pub fn host_config_path(&self) -> PathBuf {
+        self.data_dir.join("host.toml")
+    }
 }
 
 pub fn expand_tilde(path: &Path, home_dir: &Path) -> PathBuf {

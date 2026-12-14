@@ -25,6 +25,25 @@ fn stderr_str(out: &Output) -> String {
     String::from_utf8_lossy(&out.stderr).into_owned()
 }
 
+fn seed_runtime_dirs(home: &Path, dirs: &[&str]) {
+    for rel in dirs {
+        fs::create_dir_all(home.join(rel)).unwrap();
+    }
+}
+
+fn seed_all_runtime_dirs(home: &Path) {
+    seed_runtime_dirs(
+        home,
+        &[
+            ".codex",
+            ".claude",
+            ".config/opencode",
+            ".gemini/config",
+            ".grok",
+        ],
+    );
+}
+
 #[test]
 fn init_examples_install_preserves_user_content_and_uninstall_restores_exact_file() {
     let tmp = TempDir::new().unwrap();
@@ -138,6 +157,7 @@ fn init_import_copies_existing_runtime_rules_into_core_md() {
 fn doctor_distinguishes_outdated_source_from_external_tampering_and_install_fails_closed() {
     let tmp = TempDir::new().unwrap();
     let home = tmp.path();
+    seed_all_runtime_dirs(home);
 
     assert!(run_kith(home, &["init"]).status.success());
     assert!(run_kith(home, &["install", "--apply"]).status.success());
@@ -288,6 +308,7 @@ fn binary_references_hash_cleanly_and_detect_tampering() {
 fn runtime_scoping_and_kith_why_report_matches_exclusions_and_shadowing() {
     let tmp = TempDir::new().unwrap();
     let home = tmp.path();
+    seed_runtime_dirs(home, &[".codex", ".claude"]);
 
     assert!(run_kith(home, &["init", "--examples"]).status.success());
 
@@ -346,6 +367,7 @@ fn runtime_scoping_and_kith_why_report_matches_exclusions_and_shadowing() {
 fn antigravity_24kb_cap_fails_closed() {
     let tmp = TempDir::new().unwrap();
     let home = tmp.path();
+    seed_runtime_dirs(home, &[".gemini/config"]);
 
     assert!(run_kith(home, &["init"]).status.success());
     let huge = format!("# Huge core\n\n{}\n", "a".repeat(25_000));
@@ -360,6 +382,7 @@ fn antigravity_24kb_cap_fails_closed() {
 fn t3_contracts_and_receipt_downgrade_refusal_work() {
     let tmp = TempDir::new().unwrap();
     let home = tmp.path();
+    seed_all_runtime_dirs(home);
 
     assert!(run_kith(home, &["init"]).status.success());
     assert!(run_kith(home, &["install", "--apply"]).status.success());
@@ -420,4 +443,360 @@ fn t3_contracts_and_receipt_downgrade_refusal_work() {
     let out = run_kith(home, &["install"]);
     assert!(!out.status.success());
     assert!(stderr_str(&out).contains("newer than this kith binary"));
+}
+
+#[test]
+fn presence_gating_and_host_toml_serve_heterogeneous_machines_from_one_shared_repo() {
+    let tmp = TempDir::new().unwrap();
+    let shared_repo = tmp.path().join("shared-kith-repo");
+    fs::create_dir_all(shared_repo.join("modules")).unwrap();
+    fs::write(
+        shared_repo.join("kith.toml"),
+        "schema = 1\nruntimes = [\"codex\", \"claude\", \"opencode\", \"antigravity\", \"grok\"]\n",
+    )
+    .unwrap();
+    fs::write(
+        shared_repo.join("core.md"),
+        "# Shared Core\n\nBe concise.\n",
+    )
+    .unwrap();
+    fs::write(
+        shared_repo.join("modules/engineering.md"),
+        "---\nwhen: Reviewing code\ninline: Keep functions cohesive.\n---\n\n# Engineering\n",
+    )
+    .unwrap();
+
+    // Host A: headless Linux server with only Codex and Claude present, zero host.toml.
+    let host_a = tmp.path().join("host-a");
+    seed_runtime_dirs(&host_a, &[".codex", ".claude"]);
+    let apply_a = Command::new(kith_bin())
+        .args(["--home", host_a.to_str().unwrap()])
+        .args(["--config-dir", shared_repo.to_str().unwrap()])
+        .args(["install", "--apply"])
+        .output()
+        .unwrap();
+    assert!(apply_a.status.success(), "stderr: {}", stderr_str(&apply_a));
+    assert!(host_a.join(".codex/AGENTS.md").is_file());
+    assert!(host_a.join(".claude/CLAUDE.md").is_file());
+    assert!(!host_a.join(".grok").exists());
+    assert!(!host_a.join(".config/opencode").exists());
+    assert!(!host_a.join(".gemini").exists());
+
+    let doc_a = Command::new(kith_bin())
+        .args(["--home", host_a.to_str().unwrap()])
+        .args(["--config-dir", shared_repo.to_str().unwrap()])
+        .args(["doctor", "--json"])
+        .output()
+        .unwrap();
+    assert!(doc_a.status.success(), "stderr: {}", stderr_str(&doc_a));
+    let json_a: serde_json::Value = serde_json::from_slice(&doc_a.stdout).unwrap();
+    assert_eq!(json_a["ok"], true);
+    assert_eq!(json_a["next_action"], "none");
+    assert_eq!(json_a["local_override_active"], false);
+    assert_eq!(json_a["targets"].as_array().unwrap().len(), 2);
+    assert_eq!(json_a["skipped_runtimes"].as_array().unwrap().len(), 3);
+
+    // Host B: work laptop with Codex + Claude + Antigravity + local work overlay via host.toml.
+    let host_b = tmp.path().join("host-b");
+    seed_runtime_dirs(&host_b, &[".codex", ".claude", ".gemini/config"]);
+    let work_overlay = host_b.join("work-kith");
+    fs::create_dir_all(work_overlay.join("modules")).unwrap();
+    fs::write(
+        work_overlay.join("modules/work.md"),
+        "---\nwhen: Deploying work services\n---\n\n# Work rules\n",
+    )
+    .unwrap();
+    let host_b_data = host_b.join(".local/share/kith");
+    fs::create_dir_all(&host_b_data).unwrap();
+    fs::write(
+        host_b_data.join("host.toml"),
+        "overlays = [\"~/work-kith\"]\n",
+    )
+    .unwrap();
+
+    let apply_b = Command::new(kith_bin())
+        .args(["--home", host_b.to_str().unwrap()])
+        .args(["--config-dir", shared_repo.to_str().unwrap()])
+        .args(["install", "--apply"])
+        .output()
+        .unwrap();
+    assert!(apply_b.status.success(), "stderr: {}", stderr_str(&apply_b));
+    assert!(
+        fs::read_to_string(host_b.join(".gemini/config/AGENTS.md"))
+            .unwrap()
+            .contains("work")
+    );
+
+    let doc_b = Command::new(kith_bin())
+        .args(["--home", host_b.to_str().unwrap()])
+        .args(["--config-dir", shared_repo.to_str().unwrap()])
+        .args(["doctor", "--json"])
+        .output()
+        .unwrap();
+    assert!(doc_b.status.success(), "stderr: {}", stderr_str(&doc_b));
+    let json_b: serde_json::Value = serde_json::from_slice(&doc_b.stdout).unwrap();
+    assert_eq!(json_b["ok"], true);
+    assert_eq!(json_b["local_override_active"], true);
+    assert_eq!(json_b["targets"].as_array().unwrap().len(), 3);
+
+    // Heterogeneous hosts share identical `base_input_sha256` & `layers[0].sha256`,
+    // even though their effective `input_sha256` and `block_sha256` differ!
+    assert_eq!(json_a["base_input_sha256"], json_b["base_input_sha256"]);
+    assert_eq!(json_a["layers"][0]["sha256"], json_b["layers"][0]["sha256"]);
+    assert_ne!(json_a["input_sha256"], json_b["input_sha256"]);
+    assert_ne!(json_a["block_sha256"], json_b["block_sha256"]);
+
+    // Overlay containing `host.toml` must fail closed.
+    fs::write(work_overlay.join("host.toml"), "runtimes = [\"codex\"]\n").unwrap();
+    let bad_overlay = Command::new(kith_bin())
+        .args(["--home", host_b.to_str().unwrap()])
+        .args(["--config-dir", shared_repo.to_str().unwrap()])
+        .args(["doctor", "--json"])
+        .output()
+        .unwrap();
+    assert_eq!(bad_overlay.status.code(), Some(2));
+    let err_json: serde_json::Value = serde_json::from_slice(&bad_overlay.stdout).unwrap();
+    assert_eq!(err_json["ok"], false);
+    assert_eq!(err_json["error"]["kind"], "overlay");
+}
+
+#[test]
+fn runtime_retirement_unattended_gate_and_next_action_work() {
+    let tmp = TempDir::new().unwrap();
+    let home = tmp.path();
+    seed_runtime_dirs(home, &[".codex", ".claude"]);
+
+    let claude_path = home.join(".claude/CLAUDE.md");
+    fs::write(&claude_path, "# My local Claude note\n").unwrap();
+
+    assert!(run_kith(home, &["init", "--examples"]).status.success());
+    assert!(run_kith(home, &["install", "--apply"]).status.success());
+
+    // Safe core.md edit => doctor reports `next_action = "install"`, and `--unattended` succeeds!
+    fs::write(
+        home.join(".config/kith/core.md"),
+        "# Updated core\n\nStill lean.\n",
+    )
+    .unwrap();
+    let doc_outdated = run_kith(home, &["doctor", "--json"]);
+    assert_eq!(doc_outdated.status.code(), Some(1));
+    let json_out: serde_json::Value = serde_json::from_slice(&doc_outdated.stdout).unwrap();
+    assert_eq!(json_out["next_action"], "install");
+
+    let unattended_ok = run_kith(home, &["install", "--apply", "--unattended"]);
+    assert!(
+        unattended_ok.status.success(),
+        "stderr: {}",
+        stderr_str(&unattended_ok)
+    );
+    assert!(run_kith(home, &["doctor"]).status.success());
+
+    // Now skip `claude` via host.toml => doctor flags retired_targets + `next_action = "review"`.
+    fs::write(
+        home.join(".local/share/kith/host.toml"),
+        "skip_runtimes = [\"claude\"]\n",
+    )
+    .unwrap();
+    let doc_retired = run_kith(home, &["doctor", "--json"]);
+    assert_eq!(doc_retired.status.code(), Some(1));
+    let json_ret: serde_json::Value = serde_json::from_slice(&doc_retired.stdout).unwrap();
+    assert_eq!(json_ret["next_action"], "review");
+    assert_eq!(json_ret["retired_targets"][0]["runtime"], "claude");
+    assert_eq!(json_ret["retired_targets"][0]["health"], "orphaned");
+
+    // `--unattended` refuses the retirement and leaves CLAUDE.md untouched.
+    let refused = run_kith(home, &["install", "--apply", "--unattended"]);
+    assert!(!refused.status.success());
+    assert!(stderr_str(&refused).contains("refusing retirements in --unattended mode"));
+    assert!(
+        fs::read_to_string(&claude_path)
+            .unwrap()
+            .contains("<!-- kith:begin -->")
+    );
+
+    // Interactive `install --apply` strips the kith block while preserving the user's note.
+    let retired = run_kith(home, &["install", "--apply"]);
+    assert!(retired.status.success(), "stderr: {}", stderr_str(&retired));
+    assert_eq!(
+        fs::read_to_string(&claude_path).unwrap(),
+        "# My local Claude note\n"
+    );
+
+    let doc_clean = run_kith(home, &["doctor", "--json"]);
+    assert!(doc_clean.status.success());
+    let json_clean: serde_json::Value = serde_json::from_slice(&doc_clean.stdout).unwrap();
+    assert_eq!(json_clean["ok"], true);
+    assert_eq!(json_clean["next_action"], "none");
+    assert!(json_clean["retired_targets"].as_array().unwrap().is_empty());
+}
+
+#[test]
+fn module_shape_swap_removes_old_physical_file() {
+    let tmp = TempDir::new().unwrap();
+    let home = tmp.path();
+    seed_runtime_dirs(home, &[".codex"]);
+
+    assert!(run_kith(home, &["init"]).status.success());
+    fs::write(
+        home.join(".config/kith/modules/notes.md"),
+        "---\nwhen: Taking notes\n---\n\n# Notes v1\n",
+    )
+    .unwrap();
+    assert!(run_kith(home, &["install", "--apply"]).status.success());
+    let old_file = home.join(".local/share/kith/modules/notes.md");
+    assert!(old_file.is_file());
+
+    // Convert `notes.md` -> `notes/module.md`.
+    fs::remove_file(home.join(".config/kith/modules/notes.md")).unwrap();
+    fs::create_dir_all(home.join(".config/kith/modules/notes")).unwrap();
+    fs::write(
+        home.join(".config/kith/modules/notes/module.md"),
+        "---\nwhen: Taking notes\n---\n\n# Notes v2 folder\n",
+    )
+    .unwrap();
+
+    // Unattended refuses because old shape file must be removed.
+    let refused = run_kith(home, &["install", "--apply", "--unattended"]);
+    assert!(!refused.status.success());
+
+    // Interactive install removes old `notes.md` and writes `notes/module.md`.
+    let applied = run_kith(home, &["install", "--apply"]);
+    assert!(applied.status.success(), "stderr: {}", stderr_str(&applied));
+    assert!(!old_file.exists());
+    assert!(
+        home.join(".local/share/kith/modules/notes/module.md")
+            .is_file()
+    );
+    assert!(run_kith(home, &["doctor"]).status.success());
+}
+
+#[test]
+fn forward_compat_unknown_runtimes_conflict_markers_and_json_error_envelope() {
+    let tmp = TempDir::new().unwrap();
+    let home = tmp.path();
+    seed_runtime_dirs(home, &[".codex"]);
+
+    assert!(run_kith(home, &["init"]).status.success());
+    assert!(home.join(".config/kith/.gitattributes").is_file());
+
+    // Unknown runtime names in kith.toml and module frontmatter warn cleanly instead of failing.
+    fs::write(
+        home.join(".config/kith/kith.toml"),
+        "schema = 1\nruntimes = [\"codex\", \"future-runtime\"]\n",
+    )
+    .unwrap();
+    fs::write(
+        home.join(".config/kith/modules/demo.md"),
+        "---\nwhen: Testing future runtimes\nruntimes: [codex, future-runtime]\n---\n\n# Demo\n",
+    )
+    .unwrap();
+    assert!(run_kith(home, &["install", "--apply"]).status.success());
+
+    let doc_ok = run_kith(home, &["doctor", "--json"]);
+    assert!(doc_ok.status.success(), "stderr: {}", stderr_str(&doc_ok));
+    let json_ok: serde_json::Value = serde_json::from_slice(&doc_ok.stdout).unwrap();
+    assert_eq!(json_ok["ok"], true);
+    assert!(
+        json_ok["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|w| w.as_str().unwrap_or("").contains("future-runtime"))
+    );
+
+    // Git conflict markers in core.md fail closed with exit 2 and JSON error envelope.
+    fs::write(
+        home.join(".config/kith/core.md"),
+        "# Core\n<<<<<<< HEAD\nfoo\n=======\nbar\n>>>>>>> origin/main\n",
+    )
+    .unwrap();
+    let doc_conflict = run_kith(home, &["doctor", "--json"]);
+    assert_eq!(doc_conflict.status.code(), Some(2));
+    let err_conflict: serde_json::Value = serde_json::from_slice(&doc_conflict.stdout).unwrap();
+    assert_eq!(err_conflict["ok"], false);
+    assert!(
+        err_conflict["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("merge-conflict marker")
+    );
+
+    // Newer manifest schema fails BEFORE strict unknown-field parsing with upgrade guidance.
+    fs::write(
+        home.join(".config/kith/kith.toml"),
+        "schema = 99\nbrand_new_key = true\n",
+    )
+    .unwrap();
+    let doc_schema = run_kith(home, &["doctor", "--json"]);
+    assert_eq!(doc_schema.status.code(), Some(2));
+    let err_schema: serde_json::Value = serde_json::from_slice(&doc_schema.stdout).unwrap();
+    assert!(
+        err_schema["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("upgrade kith")
+    );
+}
+
+#[test]
+fn host_toml_acknowledges_unlinked_antigravity_and_drops_stale_cross_home_receipts() {
+    let tmp = TempDir::new().unwrap();
+    let home = tmp.path();
+    seed_runtime_dirs(home, &[".codex", ".gemini/config"]);
+
+    assert!(run_kith(home, &["init"]).status.success());
+    assert!(run_kith(home, &["install", "--apply"]).status.success());
+
+    // Simulate unlinked T3 Antigravity home on a Windows workstation without Developer Mode.
+    let ag_profile_cfg = home.join(".t3/userdata/providers/antigravity/winprof/config");
+    fs::create_dir_all(&ag_profile_cfg).unwrap();
+
+    // Without host.toml opt-out, doctor truthfully reports failure.
+    assert_eq!(run_kith(home, &["doctor"]).status.code(), Some(1));
+
+    // Explicit `[t3] link_antigravity = false` in host.toml acknowledges unlinked bridge cleanly.
+    fs::write(
+        home.join(".local/share/kith/host.toml"),
+        "[t3]\nlink_antigravity = false\n",
+    )
+    .unwrap();
+    assert!(run_kith(home, &["install", "--apply"]).status.success());
+    let doc = run_kith(home, &["doctor", "--json"]);
+    assert!(doc.status.success(), "stdout: {}", stdout_str(&doc));
+    let json: serde_json::Value = serde_json::from_slice(&doc.stdout).unwrap();
+    assert_eq!(json["ok"], true);
+    assert!(json["t3_findings"].as_array().unwrap().iter().any(|s| {
+        s.as_str()
+            .unwrap_or("")
+            .contains("acknowledged by host.toml")
+    }));
+
+    // Inject a stale cross-home receipt (e.g. copied from another machine / renamed user).
+    let receipts_path = home.join(".local/share/kith/receipts.json");
+    let mut store: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&receipts_path).unwrap()).unwrap();
+    let foreign_path = tmp.path().join("other-user/.codex/AGENTS.md");
+    store["targets"].as_object_mut().unwrap().insert(
+        foreign_path.to_string_lossy().to_string(),
+        serde_json::json!({
+            "runtime": "codex",
+            "block_sha256": "deadbeef",
+            "input_sha256": "deadbeef"
+        }),
+    );
+    fs::write(
+        &receipts_path,
+        serde_json::to_string_pretty(&store).unwrap(),
+    )
+    .unwrap();
+
+    let doc_stale = run_kith(home, &["doctor", "--json"]);
+    assert_eq!(doc_stale.status.code(), Some(1));
+    let stale_json: serde_json::Value = serde_json::from_slice(&doc_stale.stdout).unwrap();
+    assert_eq!(stale_json["retired_targets"][0]["health"], "orphaned");
+
+    // Interactive install drops the stale receipt without touching the foreign path.
+    assert!(run_kith(home, &["install", "--apply"]).status.success());
+    assert!(run_kith(home, &["doctor"]).status.success());
+    assert!(!foreign_path.exists());
 }

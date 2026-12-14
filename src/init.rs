@@ -9,6 +9,16 @@ use crate::presets::build_starter;
 use crate::render::normalize_markdown;
 use crate::t3::discover_t3;
 
+const DEFAULT_GITATTRIBUTES: &str = "\
+* text=auto eol=lf
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.webp binary
+*.gif binary
+*.pdf binary
+";
+
 #[derive(Debug, Clone)]
 pub struct DiscoveredInstructionFile {
     pub runtime: RuntimeKind,
@@ -163,6 +173,13 @@ pub fn run_init(
 
     std::fs::create_dir_all(env.config_dir.join("modules"))
         .map_err(|e| KithError::io(env.config_dir.join("modules"), e))?;
+
+    // Write a portable `.gitattributes` if absent so cross-OS Git clones preserve LF
+    // line endings for Markdown/TOML and never mangle binary visual references.
+    let gitattributes_path = env.config_dir.join(".gitattributes");
+    if !gitattributes_path.exists() {
+        atomic_write(&gitattributes_path, DEFAULT_GITATTRIBUTES.as_bytes(), 0o600)?;
+    }
 
     let mut examples_created = Vec::new();
     for (rel, content) in starter.example_files {

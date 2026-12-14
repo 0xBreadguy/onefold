@@ -19,6 +19,7 @@ pub struct ModuleFrontmatter {
 pub struct ParsedModule {
     pub frontmatter: ModuleFrontmatter,
     pub body: String,
+    pub warnings: Vec<String>,
 }
 
 /// Parse a strict flat frontmatter header (`when`, optional `inline`, optional `runtimes`).
@@ -59,6 +60,7 @@ pub fn parse_module_markdown(raw: &str, path: &Path) -> Result<ParsedModule> {
     let mut when: Option<String> = None;
     let mut inline: Option<String> = None;
     let mut runtimes: Option<Vec<RuntimeKind>> = None;
+    let mut warnings = Vec::new();
 
     for (offset, raw_line) in lines[1..close_idx].iter().enumerate() {
         let line_no = offset + 2;
@@ -109,13 +111,14 @@ pub fn parse_module_markdown(raw: &str, path: &Path) -> Result<ParsedModule> {
                         path.display()
                     )));
                 }
-                let parsed = parse_runtime_list(val, path, line_no)?;
+                let parsed = parse_runtime_list(val, path, line_no, &mut warnings)?;
                 runtimes = Some(parsed);
             }
             unknown => {
                 return Err(KithError::Config(format!(
-                    "module {}:{line_no}: unknown frontmatter key `{unknown}` (allowed: when, inline, runtimes)",
-                    path.display()
+                    "module {}:{line_no}: unknown frontmatter key `{unknown}` (allowed: when, inline, runtimes; this module may require a newer kith — installed v{})",
+                    path.display(),
+                    env!("CARGO_PKG_VERSION")
                 )));
             }
         }
@@ -143,6 +146,7 @@ pub fn parse_module_markdown(raw: &str, path: &Path) -> Result<ParsedModule> {
             runtimes,
         },
         body,
+        warnings,
     })
 }
 
@@ -180,7 +184,12 @@ fn parse_scalar_string(raw: &str, path: &Path, line_no: usize, key: &str) -> Res
     Ok(trimmed.to_string())
 }
 
-fn parse_runtime_list(raw: &str, path: &Path, line_no: usize) -> Result<Vec<RuntimeKind>> {
+fn parse_runtime_list(
+    raw: &str,
+    path: &Path,
+    line_no: usize,
+    warnings: &mut Vec<String>,
+) -> Result<Vec<RuntimeKind>> {
     // Strip optional inline `# comment` after `]`.
     let before_comment = match raw.find(']') {
         Some(end) => &raw[..=end],
@@ -210,9 +219,18 @@ fn parse_runtime_list(raw: &str, path: &Path, line_no: usize) -> Result<Vec<Runt
                 path.display()
             )));
         }
-        let rt = RuntimeKind::from_str(token)?;
-        if seen.insert(rt) {
-            out.push(rt);
+        match RuntimeKind::from_str(token) {
+            Ok(rt) => {
+                if seen.insert(rt) {
+                    out.push(rt);
+                }
+            }
+            Err(_) => {
+                warnings.push(format!(
+                    "module {}:{line_no}: ignoring unknown runtime `{token}` (upgrade kith if this is a newer runtime)",
+                    path.display()
+                ));
+            }
         }
     }
     Ok(out)

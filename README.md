@@ -47,10 +47,12 @@ runtimes: [codex, claude, antigravity] # optional; omit for all enabled runtimes
 
 ## Quick start
 
-Build from source (Rust 1.85+):
+Install from source (Rust 1.85+):
 
 ```sh
-cargo install --path .
+cargo install --locked --path .
+# or directly from Git:
+cargo install --locked --git https://github.com/0xBreadguy/kith
 ```
 
 Initialize `~/.config/kith/` (scans existing runtime files without modifying them):
@@ -91,11 +93,21 @@ kith uninstall             # preview
 kith uninstall --apply     # strip managed blocks and owned module assets
 ```
 
+## Multi-machine setup
+
+Keep `~/.config/kith/` (`%APPDATA%\kith` on Windows) as a clean, secret-free Git repository and keep `~/.local/share/kith/` (`%LOCALAPPDATA%\kith`) strictly host-local:
+
+- **Zero-config heterogeneous hosts:** By default, `kith` presence-gates runtimes to those actually installed on the machine (existing config home or enabled T3 Code provider instance), marking absent runtimes `skipped` instead of creating unused dotfiles.
+- **Host-local overrides (`<data_dir>/host.toml`):** Put machine-specific overlays (e.g., `~/work-kith`), explicit `runtimes` / `skip_runtimes`, or `[t3]` overrides in `~/.local/share/kith/host.toml` (`%LOCALAPPDATA%\kith\host.toml`) so `kith.toml` stays identical across machines and host settings never leak across sync tools.
+- **Daily sync & fleet checks:** Pull with `git -C ~/.config/kith pull --ff-only && kith install --apply && kith doctor`, use `kith install --apply --unattended` for pull-only headless automation (refuses `--adopt` and retirements), and audit fleets with `kith doctor --json` (exit `0` ok, `1` drift, `2` error, with cross-OS `base_input_sha256` and `layers`).
+
+See the full **[Multi-machine guide](docs/multi-machine.md)** for bootstrap steps, OS scheduler templates (`systemd`, `launchd`, Windows Task Scheduler), live-session caveats, and SSH/T3 fleet auditing.
+
 ## Overlays & safety invariants
 
-- **Flat, content-only overlays:** Add `overlays = ["~/private-kith"]` (or `[[overlays]]` with `allow_override = true`) in `kith.toml`, or pass `--overlay <dir>`. Overlays cannot carry a nested `kith.toml` or alter install destinations; overriding a module replaces it whole by ID (never file-level merge).
+- **Flat, content-only overlays:** Put host-specific overlays in `~/.local/share/kith/host.toml` (or shared overlays in `kith.toml` via `overlays = [...]` / `[[overlays]]` with `allow_override = true`, or one-off `--overlay <dir>`). Overlays cannot carry nested manifests (`kith.toml` / `host.toml`) or alter install destinations; overriding a module replaces it whole by ID (never file-level merge).
 - **Marked-block preservation:** Existing text outside `<!-- kith:begin -->` / `<!-- kith:end -->` stays untouched, with automatic first-touch backups under `~/.local/share/kith/backups/`.
-- **Dual-hash receipts:** `~/.local/share/kith/receipts.json` stores hashes only (`input_sha256` and per-target `block_sha256`), distinguishing `outdated` config edits from `tampered` external edits inside a managed block.
+- **Dual-hash receipts:** `~/.local/share/kith/receipts.json` stores hashes only (`input_sha256` and per-target `block_sha256`), persisted incrementally per write to prevent partial-apply drift and distinguishing `outdated` config edits from `tampered` external edits inside a managed block.
 - **T3-aware read-only safety:** Never writes inside `~/.t3/userdata/providers/codex/*/shadow` (where replacing a symlink with a regular file breaks Codex startup), flags `~/.codex/AGENTS.override.md` shadowing, and warns about custom per-instance `homePath` configs.
 
 ## Platform notes

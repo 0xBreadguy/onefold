@@ -38,6 +38,32 @@ pub fn with_writer_lock<T>(
     f()
 }
 
+/// Run `f` while holding a shared, non-blocking OS reader lock at `lock_path` when it exists.
+///
+/// If the lock file does not yet exist (e.g. `kith doctor` before first install), `f` runs
+/// directly without creating any files under `allowed_root`.
+pub fn with_reader_lock<T>(
+    lock_path: &Path,
+    allowed_root: &Path,
+    f: impl FnOnce() -> Result<T>,
+) -> Result<T> {
+    assert_safe_target(lock_path, allowed_root)?;
+    let file = match OpenOptions::new().read(true).open(lock_path) {
+        Ok(file) => file,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return f(),
+        Err(e) => return Err(KithError::io(lock_path, e)),
+    };
+    let lock = RwLock::new(file);
+    let _guard = match lock.try_read() {
+        Ok(g) => g,
+        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+            return Err(KithError::LockHeld(lock_path.to_path_buf()));
+        }
+        Err(e) => return Err(KithError::io(lock_path, e)),
+    };
+    f()
+}
+
 /// Verify that `target` stays inside `root`, contains no `..`, and has no symlink
 /// at `target` or any ancestor between `root` and `target`.
 pub fn assert_safe_target(target: &Path, root: &Path) -> Result<()> {
