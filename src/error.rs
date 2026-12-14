@@ -41,7 +41,7 @@ pub enum KithError {
     Toml {
         path: PathBuf,
         #[source]
-        source: toml::de::Error,
+        source: Box<toml::de::Error>,
     },
 
     #[error("failed to parse JSON at {path}: {source}")]

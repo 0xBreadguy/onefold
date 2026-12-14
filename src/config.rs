@@ -198,7 +198,7 @@ impl LoadedConfig {
             .map_err(|e| KithError::io(&manifest_path, e))?;
         let manifest: KithManifest = toml::from_str(&raw).map_err(|e| KithError::Toml {
             path: manifest_path.clone(),
-            source: e,
+            source: Box::new(e),
         })?;
 
         if manifest.schema != CURRENT_MANIFEST_SCHEMA {
