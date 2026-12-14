@@ -11,25 +11,45 @@
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Rust](https://img.shields.io/badge/rust-1.85%2B-orange.svg)](Cargo.toml)
 
-*Now kith.* — a single-binary companion harness for [T3 Code](https://github.com/pingdotgg/t3code) that keeps your agent identity, working agreements, and on-demand role profiles consistent across Codex, Claude Code, OpenCode, Antigravity, and Grok Build without patching T3 or clobbering your existing dotfiles.
+*Now kith.* — a single-binary **portable context compiler** for [T3 Code](https://github.com/pingdotgg/t3code).
 
-## Why kith exists
+`kith` compiles your always-loaded principles (`core.md`) and on-demand judgment modules (`modules/`) into the global instruction files of Codex, Claude Code, OpenCode, Antigravity, and Grok Build—with explicit byte-budget visibility, zero clobbering of existing dotfiles, and real drift verification.
 
-T3 Code handles orchestration: threads, worktrees, provider instances, delegation, and MCP wiring. Underneath T3, each runtime still reads its own global instruction file (`~/.codex/AGENTS.md`, `~/.claude/CLAUDE.md`, `~/.config/opencode/AGENTS.md`, `~/.gemini/config/AGENTS.md`, `~/.grok/AGENTS.md`) with its own quirks—like Antigravity's 24 KB rule truncation limit, T3's per-instance Antigravity homes, and Codex's `AGENTS.override.md` shadowing.
+## What kith owns (and doesn't)
 
-`kith` gives you one portable source of truth in `~/.config/kith/` and installs it safely across every runtime you use:
+- **T3 Code owns:** threads, worktrees, provider orchestration, delegation, and native MCP wiring.
+- **MCP gateways & skill managers own:** remote MCP token vaulting/approvals (e.g., Executor) and procedural skill packages (`npx skills` / `SKILL.md`).
+- **Project repositories own:** codebase-specific architecture, commands, and repo rules.
+- **`kith` owns:** your portable personal judgment, operating principles, and taste—getting the right parts into the right runtime at the right time. `#![forbid(unsafe_code)]`, zero credentials, and zero edits to runtime auth/MCP configs.
 
-- **Preserves your existing rules.** Every managed section is wrapped in `<!-- kith:begin -->` / `<!-- kith:end -->` markers. Anything you already wrote outside those markers stays untouched, with automatic first-touch backups and clean `kith uninstall`.
-- **Lean core + on-demand profiles & reference docs.** Keep always-loaded instructions small (well under Antigravity's 24 KB cap), store specialized role profiles (`coder`, `coordinator`, or your own) in `~/.local/share/kith/profiles/`, optionally scope any profile to specific runtimes (`[profiles.<id>].runtimes`), and install auxiliary reference docs (`docs/*.md`) to `~/.local/share/kith/docs/`.
-- **Flat, content-only overlays.** Keep personal or work rules in a separate private directory (`overlays = ["~/private-kith"]` or `--overlay <dir>`) while local `kith.toml` retains strict install authority.
-- **Real drift `doctor`.** Dual-hash receipts (`input_sha256` and `block_sha256`) distinguish outdated source changes from external tampering inside a managed block, check Antigravity's 24 KB cap, flag `AGENTS.override.md` shadowing, and inspect T3 Antigravity/Codex provider homes read-only.
-- **Bounded verification runner (`kith check`).** Streams full test/build output to owner-only scratch logs, strips ANSI codes, prints a bounded diagnostic summary, kills timed-out process trees cleanly (Unix process groups + Windows Job Objects), and always exits with the child's exact numeric exit code.
+## How it works: two loading tiers, one modular primitive
 
-## Scope boundaries
+```text
+~/.config/kith/
+├── kith.toml            # enabled runtimes, flat overlays, T3 settings
+├── core.md              # Tier 1: always loaded on every turn (keep lean)
+└── modules/             # Tier 2: on-demand, triggered by `when:`
+    ├── engineering.md   # single-file module
+    ├── writing.md
+    └── visual/          # folder module with references/examples
+        ├── module.md
+        └── references/
+            └── examples.md
+```
 
-- **T3 Code owns:** threads, worktrees, delegation, and native MCP server wiring.
-- **MCP gateways & skill managers own:** remote MCP token vaulting/approvals (e.g., Executor) and skill package installation (e.g., `npx skills`).
-- **`kith` owns:** portable Markdown identity/agreements, on-demand profiles, drift verification, T3 Antigravity bridge checks, and `kith check`. `kith` never stores credentials or edits runtime MCP/auth files.
+Every module declares strict flat frontmatter right at the top of its Markdown file:
+
+```markdown
+---
+when: Designing, building, or reviewing user-facing UI, layouts, or visual polish
+inline: Prefer dense tables for repeated comparison over card grids; lock one visual direction and verify rendered output directly.
+runtimes: [codex, claude, antigravity] # optional; omit for all enabled runtimes
+---
+```
+
+- **`when:`** tells agents when to load the full module (multiple modules can trigger on the same task).
+- **`inline:`** (optional) ships a crisp 1–2 line axiom directly in the compiled index so your sharpest judgment is always in context even if an agent skips opening the file.
+- **`references/`** (optional) installs alongside `module.md` under `~/.local/share/kith/modules/<id>/references/`—supporting Markdown, exemplary code, and binary screenshots hashed as opaque blobs.
 
 ## Quick start
 
@@ -42,23 +62,25 @@ cargo install --path .
 Initialize `~/.config/kith/` (scans existing runtime files without modifying them):
 
 ```sh
-kith init
-# Or import an existing runtime file into ~/.config/kith/agreements.md:
-kith init --import claude
+kith init                  # neutral core.md + empty modules/
+kith init --examples       # adds editable engineering, writing, and visual taste examples
+kith init --import claude  # copies an existing runtime file into core.md (non-destructive)
 ```
 
-Preview every change before writing a single byte:
+Inspect what your agent always knows, what it can discover, and what each piece costs against Antigravity's 24,000-byte limit:
 
 ```sh
 kith render --explain
-kith install
+kith why "restyle the settings UI layout"
+kith why --runtime claude "refactor database module"
 ```
 
-Apply atomically (with first-touch backups and SHA-256 receipts):
+Preview every change before writing a byte, then apply atomically with first-touch backups and SHA-256 receipts:
 
 ```sh
-kith install --apply
-kith doctor
+kith install               # dry-run preview (shows preserved user lines & byte counts)
+kith install --apply       # atomic write + backups + receipts
+kith doctor                # verifies receipts (outdated vs tampered), 24 KB cap, T3 links
 ```
 
 If you run Antigravity inside T3 Code, bridge T3's per-instance `<profile>/config/AGENTS.md` to `~/.gemini/config/AGENTS.md` (fail-closed; never overwrites a regular file):
@@ -68,48 +90,24 @@ kith t3 link-antigravity          # preview
 kith t3 link-antigravity --apply  # create missing symlinks
 ```
 
-Run noisy verification commands with bounded output and exact exit codes:
-
-```sh
-kith check -- cargo test
-kith check --timeout 120 --label build -- cargo build --release
-```
-
 Cleanly remove `kith`-managed blocks without touching your hand-written content:
 
 ```sh
-kith uninstall          # preview
-kith uninstall --apply  # remove managed blocks and owned profiles
+kith uninstall             # preview
+kith uninstall --apply     # strip managed blocks and owned module assets
 ```
 
-## Configuration layout
+## Overlays & safety invariants
 
-```text
-~/.config/kith/
-├── kith.toml        # enabled runtimes, T3 discovery, ordered overlays, per-runtime profile scoping, check defaults
-├── identity.md      # lean persona/voice (always loaded)
-├── agreements.md    # lean working agreements (always loaded)
-├── profiles/        # on-demand role profiles (installed to ~/.local/share/kith/profiles/)
-│   ├── coder.md
-│   └── coordinator.md
-└── docs/            # optional reference docs (installed to ~/.local/share/kith/docs/)
-```
-
-To scope a profile to specific runtimes only, add a `[profiles.<id>]` entry in `kith.toml`:
-
-```toml
-[profiles.personal-assistant]
-runtimes = ["codex"]
-```
-
-Inspect any runtime's exact rendered block with `kith render --runtime codex --explain`.
-
-Runtime state (`receipts.json`, `writer.lock`, `backups/`, installed `profiles/`, and installed `docs/`) lives in `~/.local/share/kith/` (`%LOCALAPPDATA%\kith\` on Windows), separate from your `~/.config/kith/` dotfiles repo.
+- **Flat, content-only overlays:** Add `overlays = ["~/private-kith"]` (or `[[overlays]]` with `allow_override = true`) in `kith.toml`, or pass `--overlay <dir>`. Overlays cannot carry a nested `kith.toml` or alter install destinations; overriding a module replaces it whole by ID (never file-level merge).
+- **Marked-block preservation:** Existing text outside `<!-- kith:begin -->` / `<!-- kith:end -->` stays untouched, with automatic first-touch backups under `~/.local/share/kith/backups/`.
+- **Dual-hash receipts:** `~/.local/share/kith/receipts.json` stores hashes only (`input_sha256` and per-target `block_sha256`), distinguishing `outdated` config edits from `tampered` external edits inside a managed block.
+- **T3-aware read-only safety:** Never writes inside `~/.t3/userdata/providers/codex/*/shadow` (where replacing a symlink with a regular file breaks Codex startup), flags `~/.codex/AGENTS.override.md` shadowing, and warns about custom per-instance `homePath` configs.
 
 ## Platform notes
 
-- **Linux & macOS:** Full support for all commands, POSIX `0700`/`0600` private directories/files, process-group timeout termination (including macOS `EPERM` handling on exiting groups), and T3 Antigravity symlinks.
-- **Windows:** Full support for `init`, `render`, `install`, `uninstall`, `doctor`, and `kith check` (using Win32 Job Objects for process-tree timeouts and `%LOCALAPPDATA%\kith\check-logs\`). Creating single-file symlinks via `kith t3 link-antigravity` requires Windows Developer Mode or elevated privileges; `kith` reports that prerequisite clearly instead of failing silently.
+- **Linux, macOS, & Windows:** Pure safe Rust (`#![forbid(unsafe_code)]`), cross-platform advisory locking (`fd-lock`), atomic replace with Windows sharing-violation retries, and CRLF-normalized text hashing.
+- **Windows symlink note:** Creating single-file symlinks via `kith t3 link-antigravity` requires Windows Developer Mode or elevated privileges; `kith` reports that prerequisite clearly instead of failing silently.
 
 ## License
 

@@ -90,12 +90,8 @@ impl KithEnv {
         })
     }
 
-    pub fn profiles_install_dir(&self) -> PathBuf {
-        self.data_dir.join("profiles")
-    }
-
-    pub fn docs_install_dir(&self) -> PathBuf {
-        self.data_dir.join("docs")
+    pub fn modules_install_dir(&self) -> PathBuf {
+        self.data_dir.join("modules")
     }
 
     pub fn backups_dir(&self) -> PathBuf {

@@ -19,9 +19,11 @@ pub struct TargetReceipt {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ProfileReceipt {
+pub struct AssetReceipt {
     pub install_path: PathBuf,
     pub sha256: String,
+    #[serde(default)]
+    pub is_binary: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -31,15 +33,12 @@ pub struct ReceiptStore {
     pub input_sha256: String,
     #[serde(default)]
     pub block_sha256: String,
-    /// Keyed by target instruction file path string for deterministic serialization.
+    /// Keyed by target instruction file path string.
     #[serde(default)]
     pub targets: BTreeMap<String, TargetReceipt>,
-    /// Keyed by profile ID.
+    /// Keyed by logical asset id (`<module>` or `<module>/references/<rel>`).
     #[serde(default)]
-    pub profiles: BTreeMap<String, ProfileReceipt>,
-    /// Keyed by reference doc ID.
-    #[serde(default)]
-    pub docs: BTreeMap<String, ProfileReceipt>,
+    pub assets: BTreeMap<String, AssetReceipt>,
 }
 
 impl Default for ReceiptStore {
@@ -49,8 +48,7 @@ impl Default for ReceiptStore {
             input_sha256: String::new(),
             block_sha256: String::new(),
             targets: BTreeMap::new(),
-            profiles: BTreeMap::new(),
-            docs: BTreeMap::new(),
+            assets: BTreeMap::new(),
         }
     }
 }

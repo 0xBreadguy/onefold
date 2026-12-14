@@ -4,10 +4,10 @@ version = "0.1.0"
 edition = "2024"
 rust-version = "1.85"
 license = "MIT"
-description = "Single-binary companion identity, role-profile, drift-doctor, and bounded-check harness for T3 Code"
+description = "Single-binary portable context compiler for T3 Code runtimes"
 repository = "https://github.com/0xBreadguy/kith"
 readme = "README.md"
-keywords = ["cli", "ai", "t3code", "agents", "harness"]
+keywords = ["cli", "ai", "t3code", "agents", "context"]
 categories = ["command-line-utilities", "development-tools"]
 
 [lib]
@@ -28,17 +28,6 @@ sha2 = "0.10"
 tempfile = "3.19"
 thiserror = "2.0"
 toml = "0.8"
-
-[target.'cfg(unix)'.dependencies]
-libc = "0.2"
-
-[target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.59", features = [
-  "Win32_Foundation",
-  "Win32_Security",
-  "Win32_System_JobObjects",
-  "Win32_System_Threading",
-] }
 
 [profile.release]
 opt-level = "s"

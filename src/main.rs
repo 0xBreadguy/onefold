@@ -1,24 +1,25 @@
+#![forbid(unsafe_code)]
+
 use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::{Args, Parser, Subcommand};
 
-use kith::check::{CheckOptions, run_check};
 use kith::config::{LoadedConfig, RuntimeKind};
 use kith::doctor::run_doctor;
 use kith::env::KithEnv;
 use kith::init::run_init;
 use kith::install::{apply_install, plan_install, uninstall};
-use kith::presets::Preset;
 use kith::render::render_bundle;
 use kith::t3::link_antigravity_bridges;
 use kith::targets::resolve_targets;
+use kith::why::run_why;
 
 #[derive(Debug, Parser)]
 #[command(
     name = "kith",
     version,
-    about = "Portable companion identity, role-profile, drift-doctor, and bounded-check harness for T3 Code"
+    about = "Portable context compiler for T3 Code runtimes"
 )]
 struct Cli {
     /// Override home directory (defaults to $HOME / $KITH_HOME).
@@ -43,35 +44,35 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Commands {
-    /// Initialize ~/.config/kith/ with a starter preset and inspect existing runtime files.
+    /// Initialize ~/.config/kith/ (neutral core.md + optional --examples taste modules) and scan existing runtime files.
     Init(InitArgs),
 
-    /// Render the merged managed block (and optional layer provenance) without writing files.
+    /// Compile the managed block or inspect the per-runtime context budget breakdown (--explain).
     Render(RenderArgs),
 
-    /// Preview or apply managed instruction blocks and on-demand profiles across runtimes.
+    /// Inspect what an agent knows for a task, which modules trigger, and what is excluded or shadowed.
+    Why(WhyArgs),
+
+    /// Preview or apply compiled instruction blocks and on-demand modules across runtimes.
     Install(InstallArgs),
 
-    /// Cleanly remove kith-managed blocks and owned profiles while preserving user content.
+    /// Cleanly remove kith-managed blocks and owned module assets while preserving user content.
     Uninstall(UninstallArgs),
 
-    /// Verify installed blocks, receipts, profile hashes, Antigravity caps, and T3 links.
+    /// Verify installed blocks, receipts, module/reference hashes, Antigravity caps, and T3 links.
     Doctor(DoctorArgs),
 
     /// T3 Code integration helpers.
     T3(T3Args),
-
-    /// Run a verification command with bounded output, private scratch logs, and exact exit code.
-    Check(CheckArgs),
 }
 
 #[derive(Debug, Args)]
 struct InitArgs {
-    /// Starter preset to scaffold.
-    #[arg(long, value_enum, default_value_t = Preset::T3Standard)]
-    preset: Preset,
+    /// Include editable taste & judgment example modules (engineering, writing, visual + references).
+    #[arg(long)]
+    examples: bool,
 
-    /// Import an existing runtime instruction file into ~/.config/kith/agreements.md (non-destructive).
+    /// Import an existing runtime instruction file into ~/.config/kith/core.md (non-destructive).
     #[arg(long)]
     import: Option<RuntimeKind>,
 
@@ -94,9 +95,27 @@ struct RenderArgs {
     #[arg(long)]
     runtime: Option<RuntimeKind>,
 
-    /// Show layer provenance, hashes, and Antigravity byte budget instead of raw Markdown.
+    /// Show per-runtime context budget (core, index, unmanaged bytes, Antigravity 24 KB headroom) and layer provenance.
     #[arg(long)]
     explain: bool,
+}
+
+#[derive(Debug, Args)]
+struct WhyArgs {
+    /// Additional content-only overlay directory (may be passed multiple times).
+    #[arg(long = "overlay")]
+    overlays: Vec<PathBuf>,
+
+    /// Inspect a single runtime instead of all enabled runtimes.
+    #[arg(long)]
+    runtime: Option<RuntimeKind>,
+
+    /// Emit machine-readable JSON.
+    #[arg(long)]
+    json: bool,
+
+    /// Task description to evaluate against module `when:` triggers.
+    task: String,
 }
 
 #[derive(Debug, Args)]
@@ -156,60 +175,8 @@ enum T3Commands {
     },
 }
 
-#[derive(Debug, Args)]
-struct CheckArgs {
-    /// Maximum initial lines kept on failure.
-    #[arg(long, default_value_t = 15)]
-    head: usize,
-
-    /// Maximum trailing lines kept on failure.
-    #[arg(long, default_value_t = 30)]
-    tail: usize,
-
-    /// Maximum trailing lines kept on pass.
-    #[arg(long, default_value_t = 8)]
-    pass_tail: usize,
-
-    /// Maximum summary bytes printed to stdout.
-    #[arg(long, default_value_t = 6144)]
-    max_bytes: usize,
-
-    /// Kill the child process tree after this many seconds (exits 124).
-    #[arg(long)]
-    timeout: Option<f64>,
-
-    /// Keep the full scratch log even when the command passes.
-    #[arg(long)]
-    keep: bool,
-
-    /// Short label for the summary line and log filename.
-    #[arg(long)]
-    label: Option<String>,
-
-    /// Command and arguments to execute after `--`.
-    #[arg(last = true, required = true)]
-    cmd: Vec<String>,
-}
-
 fn main() -> ExitCode {
     let cli = Cli::parse();
-
-    // Fast path for `kith check`: avoid touching config/receipts so startup stays minimal.
-    if let Commands::Check(args) = cli.command {
-        let opts = CheckOptions {
-            head_lines: args.head,
-            tail_lines: args.tail,
-            pass_tail_lines: args.pass_tail,
-            max_bytes: args.max_bytes,
-            timeout_secs: args.timeout,
-            keep_log: args.keep,
-            label: args.label,
-            cwd: None,
-        };
-        let code = run_check(&args.cmd, &opts);
-        return ExitCode::from((code & 0xff) as u8);
-    }
-
     match run(cli) {
         Ok(code) => code,
         Err(err) => {
@@ -231,7 +198,7 @@ fn run(cli: Cli) -> kith::error::Result<ExitCode> {
         Commands::Init(args) => {
             let report = run_init(
                 &env,
-                args.preset,
+                args.examples,
                 args.import,
                 args.link_antigravity,
                 args.force,
@@ -251,11 +218,41 @@ fn run(cli: Cli) -> kith::error::Result<ExitCode> {
                 )));
             }
             if args.explain {
-                print!("{}", bundle.format_explain(args.runtime));
+                print!("{}", bundle.format_explain(&env, args.runtime));
             } else if let Some(rt) = args.runtime {
                 println!("{}", bundle.block_for(rt).content);
             } else {
                 println!("{}", bundle.managed_block);
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        Commands::Why(args) => {
+            let loaded = LoadedConfig::load(&env, &args.overlays)?;
+            let bundle = render_bundle(&env, &loaded)?;
+            if let Some(rt) = args.runtime
+                && !loaded.manifest.runtimes.contains(&rt)
+            {
+                return Err(kith::error::KithError::Config(format!(
+                    "runtime '{rt}' is not enabled in {}",
+                    loaded.manifest_path.display()
+                )));
+            }
+            let target_plan = resolve_targets(&env, &loaded);
+            let report = run_why(
+                &env,
+                &loaded,
+                &bundle,
+                &target_plan,
+                args.runtime,
+                &args.task,
+            )?;
+            if args.json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&report).expect("why report serializes")
+                );
+            } else {
+                print!("{}", report.format_human());
             }
             Ok(ExitCode::SUCCESS)
         }
@@ -354,6 +351,5 @@ fn run(cli: Cli) -> kith::error::Result<ExitCode> {
                 })
             }
         },
-        Commands::Check(_) => unreachable!("handled in main fast path"),
     }
 }

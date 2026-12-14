@@ -5,7 +5,7 @@ use crate::env::KithEnv;
 use crate::error::{KithError, Result};
 use crate::fs_safe::atomic_write;
 use crate::markers::{RemoveOutcome, extract_block, remove_block};
-use crate::presets::{Preset, build_preset};
+use crate::presets::build_starter;
 use crate::render::normalize_markdown;
 use crate::t3::discover_t3;
 
@@ -23,6 +23,7 @@ pub struct InitReport {
     pub config_dir: PathBuf,
     pub discovered_files: Vec<DiscoveredInstructionFile>,
     pub imported_from: Option<(RuntimeKind, PathBuf)>,
+    pub examples_created: Vec<String>,
     pub antigravity_homes_found: usize,
     pub link_antigravity_enabled: bool,
 }
@@ -34,6 +35,13 @@ impl InitReport {
             "Initialized kith config at {}\n",
             self.config_dir.display()
         ));
+
+        if !self.examples_created.is_empty() {
+            out.push_str("\nCreated editable taste & judgment example modules:\n");
+            for rel in &self.examples_created {
+                out.push_str(&format!("  - {}\n", self.config_dir.join(rel).display()));
+            }
+        }
 
         out.push_str("\nExisting runtime instruction files discovered (left untouched by init):\n");
         if self.discovered_files.is_empty() {
@@ -61,7 +69,7 @@ impl InitReport {
                 "\nImported existing {} instructions from {} into {}.\n",
                 rt,
                 src.display(),
-                self.config_dir.join("agreements.md").display()
+                self.config_dir.join("core.md").display()
             ));
             out.push_str("Original runtime files were not modified.\n");
         } else if !self.discovered_files.is_empty() {
@@ -69,7 +77,7 @@ impl InitReport {
                 "\nTip: Your existing files stay untouched outside `<!-- kith:begin --> ... <!-- kith:end -->`.\n",
             );
             out.push_str(
-                "     To consolidate an existing file into `~/.config/kith/agreements.md`, rerun with `--import <runtime> --force`.\n",
+                "     To consolidate an existing file into `~/.config/kith/core.md`, rerun with `--import <runtime> --force`.\n",
             );
         }
 
@@ -86,19 +94,20 @@ impl InitReport {
         }
 
         out.push_str("\nNext steps:\n");
+        out.push_str("  1. Inspect your context budget:   kith render --explain\n");
         out.push_str(
-            "  1. Review ~/.config/kith/{kith.toml,identity.md,agreements.md,profiles/}\n",
+            "  2. Test module triggers:          kith why \"restyle the settings page\"\n",
         );
-        out.push_str("  2. Preview changes (zero edits):  kith install\n");
-        out.push_str("  3. Apply atomically with backups: kith install --apply\n");
-        out.push_str("  4. Verify live state:             kith doctor\n");
+        out.push_str("  3. Preview changes (zero edits):  kith install\n");
+        out.push_str("  4. Apply atomically with backups: kith install --apply\n");
+        out.push_str("  5. Verify live state:             kith doctor\n");
         out
     }
 }
 
 pub fn run_init(
     env: &KithEnv,
-    preset: Preset,
+    include_examples: bool,
     import_runtime: Option<RuntimeKind>,
     link_antigravity: bool,
     force: bool,
@@ -114,7 +123,7 @@ pub fn run_init(
     let discovered_files = scan_existing_runtime_files(env);
     let t3 = discover_t3(env, &env.t3_state_dir);
 
-    let mut imported_agreements: Option<(RuntimeKind, PathBuf, String)> = None;
+    let mut imported_core: Option<(RuntimeKind, PathBuf, String)> = None;
     if let Some(rt) = import_runtime {
         let src_path = rt.default_instruction_path(&env.home_dir);
         if !src_path.is_file() {
@@ -135,41 +144,38 @@ pub fn run_init(
                 src_path.display()
             )));
         }
-        imported_agreements = Some((rt, src_path, cleaned));
+        imported_core = Some((rt, src_path, cleaned));
     }
 
-    let bundle = build_preset(preset, RuntimeKind::ALL, link_antigravity);
+    let starter = build_starter(RuntimeKind::ALL, link_antigravity, include_examples);
 
-    atomic_write(&manifest_path, bundle.manifest_toml.as_bytes(), 0o600)?;
-    atomic_write(
-        &env.config_dir.join("identity.md"),
-        bundle.identity_md.as_bytes(),
-        0o600,
-    )?;
+    atomic_write(&manifest_path, starter.manifest_toml.as_bytes(), 0o600)?;
 
-    let agreements_content = imported_agreements
+    let core_content = imported_core
         .as_ref()
         .map(|(_, _, text)| text.as_str())
-        .unwrap_or(bundle.agreements_md);
+        .unwrap_or(starter.core_md);
     atomic_write(
-        &env.config_dir.join("agreements.md"),
-        agreements_content.as_bytes(),
+        &env.config_dir.join("core.md"),
+        core_content.as_bytes(),
         0o600,
     )?;
 
-    let profiles_dir = env.config_dir.join("profiles");
-    for (name, content) in bundle.profiles {
-        atomic_write(
-            &profiles_dir.join(format!("{name}.md")),
-            content.as_bytes(),
-            0o600,
-        )?;
+    std::fs::create_dir_all(env.config_dir.join("modules"))
+        .map_err(|e| KithError::io(env.config_dir.join("modules"), e))?;
+
+    let mut examples_created = Vec::new();
+    for (rel, content) in starter.example_files {
+        let dest = env.config_dir.join(rel);
+        atomic_write(&dest, content.as_bytes(), 0o600)?;
+        examples_created.push(rel.to_string());
     }
 
     Ok(InitReport {
         config_dir: env.config_dir.clone(),
         discovered_files,
-        imported_from: imported_agreements.map(|(rt, p, _)| (rt, p)),
+        imported_from: imported_core.map(|(rt, p, _)| (rt, p)),
+        examples_created,
         antigravity_homes_found: t3.antigravity_homes.len(),
         link_antigravity_enabled: link_antigravity,
     })

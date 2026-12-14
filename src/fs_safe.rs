@@ -218,9 +218,12 @@ fn sync_parent_dir(dir: &Path) -> Result<()> {
     #[cfg(unix)]
     {
         let f = File::open(dir).map_err(|e| KithError::io(dir, e))?;
-        // Some virtual filesystems return EINVAL on directory fsync; ignore only EINVAL.
+        // Some virtual filesystems return EINVAL/Unsupported on directory fsync.
         if let Err(e) = f.sync_all()
-            && e.raw_os_error() != Some(libc::EINVAL)
+            && !matches!(
+                e.kind(),
+                std::io::ErrorKind::InvalidInput | std::io::ErrorKind::Unsupported
+            )
         {
             return Err(KithError::io(dir, e));
         }

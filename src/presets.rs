@@ -1,28 +1,16 @@
-use clap::ValueEnum;
-
 use crate::config::RuntimeKind;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
-pub enum Preset {
-    /// Lean persona, core working agreements, and a single coder profile.
-    Minimal,
-    /// Full T3 Code companion starter: lean core + coder & coordinator profiles.
-    #[value(name = "t3-standard")]
-    T3Standard,
-}
-
-pub struct PresetBundle {
+pub struct StarterBundle {
     pub manifest_toml: String,
-    pub identity_md: &'static str,
-    pub agreements_md: &'static str,
-    pub profiles: Vec<(&'static str, &'static str)>,
+    pub core_md: &'static str,
+    pub example_files: Vec<(&'static str, &'static str)>,
 }
 
-pub fn build_preset(
-    preset: Preset,
+pub fn build_starter(
     runtimes: &[RuntimeKind],
     link_antigravity: bool,
-) -> PresetBundle {
+    include_examples: bool,
+) -> StarterBundle {
     let runtime_list = runtimes
         .iter()
         .map(|r| format!("\"{}\"", r.as_str()))
@@ -33,85 +21,120 @@ pub fn build_preset(
         r#"schema = 1
 runtimes = [{runtime_list}]
 
+# Flat, content-only overlays (local kith.toml always retains install authority):
+# [[overlays]]
+# path = "~/private-kith"
+# allow_override = false
+
 [t3]
 discover = true
 link_antigravity = {link_antigravity}
-
-# Optional content-only overlays (flat ordered list; local kith.toml keeps install authority):
-# [[overlays]]
-# path = "~/private-kith"
-# allow_profile_override = false
-
-[check]
-head_lines = 15
-tail_lines = 30
-pass_tail_lines = 8
-max_bytes = 6144
 "#
     );
 
-    match preset {
-        Preset::Minimal => PresetBundle {
-            manifest_toml,
-            identity_md: MINIMAL_IDENTITY,
-            agreements_md: MINIMAL_AGREEMENTS,
-            profiles: vec![("coder", CODER_PROFILE)],
-        },
-        Preset::T3Standard => PresetBundle {
-            manifest_toml,
-            identity_md: T3_STANDARD_IDENTITY,
-            agreements_md: T3_STANDARD_AGREEMENTS,
-            profiles: vec![
-                ("coder", CODER_PROFILE),
-                ("coordinator", COORDINATOR_PROFILE),
-            ],
-        },
+    let example_files = if include_examples {
+        vec![
+            ("modules/engineering.md", EXAMPLE_ENGINEERING),
+            ("modules/writing.md", EXAMPLE_WRITING),
+            ("modules/visual/module.md", EXAMPLE_VISUAL_MODULE),
+            (
+                "modules/visual/references/examples.md",
+                EXAMPLE_VISUAL_REFERENCES,
+            ),
+        ]
+    } else {
+        Vec::new()
+    };
+
+    StarterBundle {
+        manifest_toml,
+        core_md: NEUTRAL_CORE,
+        example_files,
     }
 }
 
-const MINIMAL_IDENTITY: &str = r#"# Identity
+const NEUTRAL_CORE: &str = r#"# Core context
 
-Be pragmatic, direct, and grounded in repository evidence. Prefer clear language, concrete verification, and honest uncertainty over filler.
-"#;
+Keep this file lean—it is loaded on every turn across every enabled runtime. Put domain-specific judgment, aesthetics, and detailed examples into `modules/`.
 
-const MINIMAL_AGREEMENTS: &str = r#"# Working agreements
-
-- Lead with the outcome. Keep progress updates brief and final answers self-contained.
-- Inspect relevant files and git state before asking the user to repeat context.
+- Lead with the outcome, verification status, and any real uncertainty.
+- Inspect the repository and existing files before asking the user to repeat context.
 - Preserve existing work and unrelated edits. Ask before destructive or external actions that are not already authorized.
-- Judge every build, lint, typecheck, and test check by its final numeric exit code. Run noisy checks through `kith check -- <cmd>` instead of piping to `tail`/`head` or masking failures with `|| true`.
+- Verify changes against actual command exit codes and observable behavior rather than assumptions.
 "#;
 
-const T3_STANDARD_IDENTITY: &str = r#"# Identity
+const EXAMPLE_ENGINEERING: &str = r#"---
+when: Designing architecture, refactoring modules, or reviewing code changes
+inline: Introduce an abstraction only when independent implementations actually vary; keep tests focused on behavior rather than mirroring implementation details.
+---
 
-You are a pragmatic engineering collaborator working across T3 Code threads and runtimes. Be direct, resourceful, and concise. Have opinions backed by evidence, and change your mind when the code or measurements contradict an assumption.
+# Engineering taste
+
+Edit this module to reflect how *you* judge code quality. Each rule works best when it states a **preference**, **rationale**, **exception**, and **concrete comparison**.
+
+## Abstractions & boundaries
+- **Preference:** Keep cohesive logic direct until a second real implementation needs polymorphism.
+- **Rationale:** Single-implementation traits, DI wrappers, and speculative layers add indirection for both humans and agents.
+- **Exception:** Create a boundary up front when crossing process, network, or untrusted-plugin walls.
+- **Comparison:**
+  - *Avoid:* `UserService` -> `UserRepositoryTrait` -> `PostgresUserRepository` for one SQLite table.
+  - *Prefer:* A plain `users.rs` module with clear functions taking `&Connection`.
+
+## Verification
+- **Preference:** Run the smallest meaningful check set that exercises the changed behavior, and judge checks strictly by their final numeric exit code.
+- **Rationale:** Broad reruns waste time; masked exit codes (`cmd | tail`, `cmd || true`) hide broken builds.
+- **Exception:** Run full integration checks when changing shared schemas, auth boundaries, or build/release configuration.
 "#;
 
-const T3_STANDARD_AGREEMENTS: &str = r#"# Working agreements
+const EXAMPLE_WRITING: &str = r#"---
+when: Writing READMEs, technical explanations, commit messages, PR descriptions, or UI copy
+inline: Lead with the concrete outcome; lead with uncertainty when evidence is incomplete; prefer plain verbs over corporate filler.
+---
 
-- Lead with the outcome. Report changes, verification results, and material gaps plainly.
-- Scale investigation to the task: check local files, git history, and relevant T3 threads before asking the user to repeat context.
-- Treat an implementation request as authorization to investigate, implement, verify, and make coherent local commits. Ask before pushing branches, opening PRs, deploying, or performing destructive actions unless already authorized.
-- Judge every build, compile, lint, typecheck, and test check strictly by its own final numeric exit code: non-zero fails even if a tool wrapper reports completion. Never mask exit codes with downstream pipes (`| tail`, `| head`, `| grep`) or `|| true`; use `kith check -- <cmd>` for noisy checks.
-- Keep shell navigation bounded: prefer `rg` and targeted line ranges over bare recursive dumps.
-- Respect T3 workspace boundaries: work in the attached thread workspace, keep current facts in the owning repository, and never mutate another repository unless explicitly requested.
+# Writing taste
+
+## Structure & candor
+- **Preference:** Put the answer, change, or recommendation in the first sentence, then show the evidence.
+- **Rationale:** Readers scan for the decision first and only read deeper when they need the mechanism.
+- **Exception:** When a claim is unverified or blocked, lead with the exact gap rather than burying it in a caveat.
+- **Comparison:**
+  - *Avoid:* "After conducting a comprehensive analysis of the various configuration layers, we have identified an opportunity to streamline..."
+  - *Prefer:* "Cut MCP config sync from v1: T3 Code already manages cross-provider MCP servers natively."
+
+## Interface copy
+- **Preference:** Name what actually happened and the next concrete step.
+- **Rationale:** Generic "Something went wrong" messages force users to guess.
+- **Exception:** Never leak secrets, tokens, or internal stack traces into user-facing copy.
 "#;
 
-const CODER_PROFILE: &str = r#"# Coder profile
+const EXAMPLE_VISUAL_MODULE: &str = r#"---
+when: Designing, building, or reviewing user-facing UI, landing pages, dashboards, or visual layouts
+inline: Prefer dense tables for repeated comparison over card grids; lock one coherent visual direction before coding and verify rendered output directly.
+---
 
-Load this profile when implementing features, fixing bugs, or refactoring code.
+# Visual & interface taste
 
-- Read the affected modules and tests first; avoid speculative abstractions and single-implementation wrappers.
-- Verify changed behavior with the smallest meaningful check set, broadening coverage when shared code, schemas, migrations, or build tooling change.
-- Add tests that protect real behavior rather than mirroring implementation details.
-- Stage and commit only task-scoped files; preserve unrelated local changes and authored assets.
+See `references/examples.md` alongside this file for concrete before/after comparisons (and add your own annotated screenshots or code snippets there).
+
+## Information density & layout
+- **Preference:** Use aligned tables or tight lists when comparing repeated items; reserve cards for items that genuinely need independent visual hierarchy.
+- **Rationale:** Repeated identical cards waste viewport height and make scanning across attributes slow.
+- **Exception:** Media-first grids (video posters, photo galleries) where visual recognition is the primary scan key.
+
+## Typography & color
+- **Preference:** Establish one restrained palette and clear type scale before styling individual components.
+- **Rationale:** Ad-hoc gradients, drop shadows, and competing accents create generic "AI template" clutter.
+- **Exception:** Match an existing brand or design system whenever one is already established in the repository.
 "#;
 
-const COORDINATOR_PROFILE: &str = r#"# Coordinator profile
+const EXAMPLE_VISUAL_REFERENCES: &str = r#"# Visual taste examples
 
-Load this profile for status synthesis, branch integration, release checks, or multi-thread handoffs.
+Examples calibrate taste better than adjectives. Replace or extend these with screenshots, component snippets, and links from projects you admire.
 
-- Verify live repository state, git branches, and test results rather than relying on stale summaries.
-- Reconcile intended changes explicitly and call out conflicts, missing checks, or unverified assumptions.
-- Leave durable facts in the owning repository and produce a concise handoff noting exact branch/commit state, verification coverage, and open decisions.
+## Example 1: Settings / status overview
+- **Before (avoid):** Four equal-width rounded cards with large icons, pastel gradients, and redundant subtitles repeating the title.
+- **After (prefer):** One clean key/value table with monospace alignment for hashes/paths, muted labels, and high-contrast status only where action is required.
+
+## Example 2: Adding visual references
+- Drop annotated `.png` or `.webp` screenshots into this `references/` directory alongside a short text caption here explaining *what* to borrow and *what* to leave behind (so text-only runtimes still get the lesson).
 "#;

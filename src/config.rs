@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
@@ -132,38 +132,14 @@ pub enum OverlaySpec {
 pub struct OverlayTable {
     pub path: String,
     #[serde(default)]
-    pub allow_profile_override: bool,
+    pub allow_override: bool,
 }
 
 #[derive(Debug, Clone)]
 pub struct ResolvedOverlay {
     pub label: String,
     pub path: PathBuf,
-    pub allow_profile_override: bool,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct CheckDefaults {
-    #[serde(default = "default_head_lines")]
-    pub head_lines: usize,
-    #[serde(default = "default_tail_lines")]
-    pub tail_lines: usize,
-    #[serde(default = "default_pass_tail_lines")]
-    pub pass_tail_lines: usize,
-    #[serde(default = "default_max_bytes")]
-    pub max_bytes: usize,
-}
-
-impl Default for CheckDefaults {
-    fn default() -> Self {
-        Self {
-            head_lines: default_head_lines(),
-            tail_lines: default_tail_lines(),
-            pass_tail_lines: default_pass_tail_lines(),
-            max_bytes: default_max_bytes(),
-        }
-    }
+    pub allow_override: bool,
 }
 
 fn default_true() -> bool {
@@ -174,26 +150,6 @@ fn default_schema() -> u32 {
 }
 fn default_runtimes() -> Vec<RuntimeKind> {
     RuntimeKind::ALL.to_vec()
-}
-fn default_head_lines() -> usize {
-    15
-}
-fn default_tail_lines() -> usize {
-    30
-}
-fn default_pass_tail_lines() -> usize {
-    8
-}
-fn default_max_bytes() -> usize {
-    6 * 1024
-}
-
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ProfileConfig {
-    /// Optional runtime allowlist for this profile (defaults to all enabled runtimes).
-    #[serde(default)]
-    pub runtimes: Option<Vec<RuntimeKind>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -207,10 +163,6 @@ pub struct KithManifest {
     pub t3: T3Config,
     #[serde(default)]
     pub overlays: Vec<OverlaySpec>,
-    #[serde(default)]
-    pub profiles: BTreeMap<String, ProfileConfig>,
-    #[serde(default)]
-    pub check: CheckDefaults,
 }
 
 impl Default for KithManifest {
@@ -220,8 +172,6 @@ impl Default for KithManifest {
             runtimes: default_runtimes(),
             t3: T3Config::default(),
             overlays: Vec::new(),
-            profiles: BTreeMap::new(),
-            check: CheckDefaults::default(),
         }
     }
 }
@@ -260,7 +210,6 @@ impl LoadedConfig {
             )));
         }
 
-        // Deduplicate runtimes while preserving declaration order.
         let mut seen_runtimes = BTreeSet::new();
         let mut deduped = Vec::new();
         for rt in &manifest.runtimes {
@@ -277,17 +226,6 @@ impl LoadedConfig {
         let mut manifest = manifest;
         manifest.runtimes = deduped;
 
-        for (profile_id, cfg) in &manifest.profiles {
-            validate_profile_id(profile_id)?;
-            if let Some(ref rts) = cfg.runtimes
-                && rts.is_empty()
-            {
-                return Err(KithError::Config(format!(
-                    "profiles.{profile_id}.runtimes must not be empty (omit it to include in all runtimes)"
-                )));
-            }
-        }
-
         let base_dir = env
             .config_dir
             .canonicalize()
@@ -300,7 +238,7 @@ impl LoadedConfig {
         for spec in &manifest.overlays {
             let (raw_path, allow_override) = match spec {
                 OverlaySpec::Path(p) => (p.as_str(), false),
-                OverlaySpec::Detailed(t) => (t.path.as_str(), t.allow_profile_override),
+                OverlaySpec::Detailed(t) => (t.path.as_str(), t.allow_override),
             };
             let resolved = resolve_overlay_path(raw_path, &base_dir, &env.home_dir)?;
             validate_overlay_dir(&resolved)?;
@@ -313,7 +251,7 @@ impl LoadedConfig {
             overlays.push(ResolvedOverlay {
                 label: raw_path.to_string(),
                 path: resolved,
-                allow_profile_override: allow_override,
+                allow_override,
             });
         }
 
@@ -336,7 +274,7 @@ impl LoadedConfig {
             overlays.push(ResolvedOverlay {
                 label: raw,
                 path: resolved,
-                allow_profile_override: false,
+                allow_override: false,
             });
         }
 
@@ -379,9 +317,8 @@ fn resolve_overlay_path(raw: &str, base_dir: &Path, home_dir: &Path) -> Result<P
     })
 }
 
-/// Enforce the local-authority trust boundary: overlays supply content only
-/// (`identity.md`, `agreements.md`, `profiles/*.md`) and may never carry a
-/// nested `kith.toml` to chain further overlays or alter install destinations.
+/// Overlays supply content only (`core.md`, `modules/`) and may never carry a
+/// nested `kith.toml` to chain overlays or redirect install destinations.
 fn validate_overlay_dir(dir: &Path) -> Result<()> {
     if !dir.is_dir() {
         return Err(KithError::Overlay(format!(
@@ -399,22 +336,22 @@ fn validate_overlay_dir(dir: &Path) -> Result<()> {
     Ok(())
 }
 
-pub fn validate_profile_id(name: &str) -> Result<()> {
+pub fn validate_module_id(name: &str) -> Result<()> {
     if name.is_empty() || name.len() > 64 {
         return Err(KithError::Config(format!(
-            "invalid profile name '{name}': length must be 1..=64"
+            "invalid module id '{name}': length must be 1..=64"
         )));
     }
     let mut chars = name.chars();
     let first = chars.next().unwrap();
     if !first.is_ascii_alphanumeric() {
         return Err(KithError::Config(format!(
-            "invalid profile name '{name}': must start with ASCII alphanumeric"
+            "invalid module id '{name}': must start with ASCII alphanumeric"
         )));
     }
     if !chars.all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
         return Err(KithError::Config(format!(
-            "invalid profile name '{name}': allowed characters are [A-Za-z0-9_-]"
+            "invalid module id '{name}': allowed characters are [A-Za-z0-9_-]"
         )));
     }
     Ok(())

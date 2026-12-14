@@ -6,9 +6,10 @@ use crate::config::{ANTIGRAVITY_RULE_BYTE_LIMIT, LoadedConfig, RuntimeKind};
 use crate::env::KithEnv;
 use crate::error::Result;
 use crate::fs_safe::read_regular_optional;
+use crate::install::hash_asset_bytes;
 use crate::markers::extract_block;
 use crate::receipts::ReceiptStore;
-use crate::render::{RenderedBundle, normalize_newlines, sha256_hex};
+use crate::render::{RenderedBundle, sha256_hex};
 use crate::t3::{AntigravityBridgeState, CodexShadowState};
 use crate::targets::{CustomHomeWarning, TargetPlan};
 
@@ -34,10 +35,11 @@ pub struct TargetDoctorRow {
 }
 
 #[derive(Debug, Clone, Serialize)]
-pub struct ProfileDoctorRow {
-    pub id: String,
+pub struct AssetDoctorRow {
+    pub key: String,
     pub path: PathBuf,
     pub health: TargetHealth,
+    pub is_binary: bool,
     pub findings: Vec<String>,
 }
 
@@ -47,8 +49,7 @@ pub struct DoctorReport {
     pub input_sha256: String,
     pub block_sha256: String,
     pub targets: Vec<TargetDoctorRow>,
-    pub profiles: Vec<ProfileDoctorRow>,
-    pub docs: Vec<ProfileDoctorRow>,
+    pub assets: Vec<AssetDoctorRow>,
     pub t3_antigravity_homes_total: usize,
     pub t3_antigravity_homes_linked: usize,
     pub t3_findings: Vec<String>,
@@ -67,17 +68,11 @@ impl DoctorReport {
             }
         ));
         out.push_str(&format!("  source input_sha256: {}\n", self.input_sha256));
-        out.push_str(&format!("  rendered block_sha256: {}\n", self.block_sha256));
+        out.push_str(&format!("  default block_sha256: {}\n", self.block_sha256));
 
         out.push_str("\n  runtimes:\n");
         for row in &self.targets {
-            let status = match row.health {
-                TargetHealth::Ok => "ok",
-                TargetHealth::Outdated => "outdated",
-                TargetHealth::Tampered => "tampered",
-                TargetHealth::Missing => "missing",
-                TargetHealth::Conflict => "conflict",
-            };
+            let status = health_label(&row.health);
             let bytes = row
                 .total_bytes
                 .map(|b| format!("{b} B"))
@@ -100,45 +95,18 @@ impl DoctorReport {
             }
         }
 
-        if !self.profiles.is_empty() {
-            out.push_str("\n  installed profiles:\n");
-            for p in &self.profiles {
-                let status = match p.health {
-                    TargetHealth::Ok => "ok",
-                    TargetHealth::Outdated => "outdated",
-                    TargetHealth::Tampered => "tampered",
-                    TargetHealth::Missing => "missing",
-                    TargetHealth::Conflict => "conflict",
-                };
+        if !self.assets.is_empty() {
+            out.push_str("\n  installed modules & references:\n");
+            for a in &self.assets {
+                let bin_tag = if a.is_binary { " [binary]" } else { "" };
                 out.push_str(&format!(
-                    "    - {:<16} {:<9} {}\n",
-                    p.id,
-                    status,
-                    p.path.display()
+                    "    - {:<28} {:<9} {}{}\n",
+                    a.key,
+                    health_label(&a.health),
+                    a.path.display(),
+                    bin_tag
                 ));
-                for finding in &p.findings {
-                    out.push_str(&format!("        ! {finding}\n"));
-                }
-            }
-        }
-
-        if !self.docs.is_empty() {
-            out.push_str("\n  installed reference docs:\n");
-            for d in &self.docs {
-                let status = match d.health {
-                    TargetHealth::Ok => "ok",
-                    TargetHealth::Outdated => "outdated",
-                    TargetHealth::Tampered => "tampered",
-                    TargetHealth::Missing => "missing",
-                    TargetHealth::Conflict => "conflict",
-                };
-                out.push_str(&format!(
-                    "    - {:<16} {:<9} {}\n",
-                    d.id,
-                    status,
-                    d.path.display()
-                ));
-                for finding in &d.findings {
+                for finding in &a.findings {
                     out.push_str(&format!("        ! {finding}\n"));
                 }
             }
@@ -170,6 +138,16 @@ impl DoctorReport {
         }
 
         out
+    }
+}
+
+fn health_label(h: &TargetHealth) -> &'static str {
+    match h {
+        TargetHealth::Ok => "ok",
+        TargetHealth::Outdated => "outdated",
+        TargetHealth::Tampered => "tampered",
+        TargetHealth::Missing => "missing",
+        TargetHealth::Conflict => "conflict",
     }
 }
 
@@ -259,7 +237,6 @@ pub fn run_doctor(
             }
         };
 
-        // Codex-specific check: `AGENTS.override.md` shadows `AGENTS.md`.
         if target.runtime == RuntimeKind::Codex {
             let override_path = target.config_home.join("AGENTS.override.md");
             if let Ok(meta) = std::fs::symlink_metadata(&override_path)
@@ -300,103 +277,32 @@ pub fn run_doctor(
         });
     }
 
-    // Check installed on-demand profiles.
-    let mut profile_rows = Vec::new();
-    for profile in &bundle.profiles {
-        let mut findings = Vec::new();
-        let rec = receipts.profiles.get(&profile.id);
-        let health = match read_regular_optional(&profile.install_path, &env.data_dir) {
-            Err(err) => {
-                findings.push(err.to_string());
-                TargetHealth::Conflict
-            }
-            Ok(None) => {
-                findings.push("installed profile missing; run `kith install --apply`".into());
-                TargetHealth::Missing
-            }
-            Ok(Some(bytes)) => {
-                let on_disk_sha =
-                    sha256_hex(normalize_newlines(&String::from_utf8_lossy(&bytes)).as_bytes());
-                match rec {
-                    None => {
-                        findings.push("installed profile has no receipt".into());
-                        TargetHealth::Conflict
-                    }
-                    Some(r) if on_disk_sha != r.sha256 => {
-                        findings.push("installed profile was edited externally".into());
-                        TargetHealth::Tampered
-                    }
-                    Some(r) if r.sha256 != profile.sha256 => {
-                        findings.push(
-                            "source profile changed since last install; run `kith install --apply`"
-                                .into(),
-                        );
-                        TargetHealth::Outdated
-                    }
-                    Some(_) => TargetHealth::Ok,
-                }
-            }
-        };
-        if health != TargetHealth::Ok {
+    // Verify all installed module bodies & reference assets (text and binary blobs).
+    let mut asset_rows = Vec::new();
+    for m in &bundle.modules {
+        let row = check_asset(
+            env,
+            &receipts,
+            m.id.clone(),
+            &m.install_path,
+            &m.sha256,
+            false,
+        );
+        if row.health != TargetHealth::Ok {
             overall_ok = false;
         }
-        profile_rows.push(ProfileDoctorRow {
-            id: profile.id.clone(),
-            path: profile.install_path.clone(),
-            health,
-            findings,
-        });
-    }
+        asset_rows.push(row);
 
-    // Check installed reference docs.
-    let mut doc_rows = Vec::new();
-    for doc in &bundle.docs {
-        let mut findings = Vec::new();
-        let rec = receipts.docs.get(&doc.id);
-        let health = match read_regular_optional(&doc.install_path, &env.data_dir) {
-            Err(err) => {
-                findings.push(err.to_string());
-                TargetHealth::Conflict
+        for r in &m.references {
+            let key = format!("{}/references/{}", m.id, r.rel_path);
+            let row = check_asset(env, &receipts, key, &r.install_path, &r.sha256, r.is_binary);
+            if row.health != TargetHealth::Ok {
+                overall_ok = false;
             }
-            Ok(None) => {
-                findings.push("installed reference doc missing; run `kith install --apply`".into());
-                TargetHealth::Missing
-            }
-            Ok(Some(bytes)) => {
-                let on_disk_sha =
-                    sha256_hex(normalize_newlines(&String::from_utf8_lossy(&bytes)).as_bytes());
-                match rec {
-                    None => {
-                        findings.push("installed reference doc has no receipt".into());
-                        TargetHealth::Conflict
-                    }
-                    Some(r) if on_disk_sha != r.sha256 => {
-                        findings.push("installed reference doc was edited externally".into());
-                        TargetHealth::Tampered
-                    }
-                    Some(r) if r.sha256 != doc.sha256 => {
-                        findings.push(
-                            "source reference doc changed since last install; run `kith install --apply`"
-                                .into(),
-                        );
-                        TargetHealth::Outdated
-                    }
-                    Some(_) => TargetHealth::Ok,
-                }
-            }
-        };
-        if health != TargetHealth::Ok {
-            overall_ok = false;
+            asset_rows.push(row);
         }
-        doc_rows.push(ProfileDoctorRow {
-            id: doc.id.clone(),
-            path: doc.install_path.clone(),
-            health,
-            findings,
-        });
     }
 
-    // Check T3 integration state (Antigravity links + read-only Codex shadow checks).
     let mut t3_findings = Vec::new();
     let mut ag_total = 0usize;
     let mut ag_linked = 0usize;
@@ -466,13 +372,62 @@ pub fn run_doctor(
         input_sha256: bundle.input_sha256.clone(),
         block_sha256: bundle.block_sha256.clone(),
         targets: target_rows,
-        profiles: profile_rows,
-        docs: doc_rows,
+        assets: asset_rows,
         t3_antigravity_homes_total: ag_total,
         t3_antigravity_homes_linked: ag_linked,
         t3_findings,
         custom_home_warnings: target_plan.custom_home_warnings.clone(),
     })
+}
+
+fn check_asset(
+    env: &KithEnv,
+    receipts: &ReceiptStore,
+    key: String,
+    install_path: &Path,
+    expected_sha: &str,
+    is_binary: bool,
+) -> AssetDoctorRow {
+    let mut findings = Vec::new();
+    let rec = receipts.assets.get(&key);
+    let health = match read_regular_optional(install_path, &env.data_dir) {
+        Err(err) => {
+            findings.push(err.to_string());
+            TargetHealth::Conflict
+        }
+        Ok(None) => {
+            findings.push("installed asset missing; run `kith install --apply`".into());
+            TargetHealth::Missing
+        }
+        Ok(Some(bytes)) => {
+            let on_disk_sha = hash_asset_bytes(&bytes, is_binary);
+            match rec {
+                None => {
+                    findings.push("installed asset has no receipt".into());
+                    TargetHealth::Conflict
+                }
+                Some(r) if on_disk_sha != r.sha256 => {
+                    findings.push("installed asset was edited externally".into());
+                    TargetHealth::Tampered
+                }
+                Some(r) if r.sha256 != expected_sha => {
+                    findings.push(
+                        "source asset changed since last install; run `kith install --apply`"
+                            .into(),
+                    );
+                    TargetHealth::Outdated
+                }
+                Some(_) => TargetHealth::Ok,
+            }
+        }
+    };
+    AssetDoctorRow {
+        key,
+        path: install_path.to_path_buf(),
+        health,
+        is_binary,
+        findings,
+    }
 }
 
 fn binary_on_path(binary: &str) -> bool {

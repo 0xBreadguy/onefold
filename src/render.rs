@@ -3,34 +3,51 @@ use std::path::{Path, PathBuf};
 
 use sha2::{Digest, Sha256};
 
-use crate::config::{ANTIGRAVITY_RULE_BYTE_LIMIT, LoadedConfig, RuntimeKind, validate_profile_id};
+use crate::config::{ANTIGRAVITY_RULE_BYTE_LIMIT, LoadedConfig, RuntimeKind, validate_module_id};
 use crate::env::KithEnv;
 use crate::error::{KithError, Result};
+use crate::frontmatter::parse_module_markdown;
+use crate::fs_safe::read_regular_optional;
+use crate::markers::extract_block;
 
 pub const MARKER_BEGIN: &str = "<!-- kith:begin -->";
 pub const MARKER_END: &str = "<!-- kith:end -->";
 
 #[derive(Debug, Clone)]
-pub struct LayerFragment {
+pub struct CoreFragment {
     pub layer_label: String,
     pub source_path: PathBuf,
     pub content: String,
 }
 
 #[derive(Debug, Clone)]
-pub struct ResolvedProfile {
+pub struct ResolvedReference {
+    /// Relative path inside `references/` using forward slashes for deterministic receipts.
+    pub rel_path: String,
+    pub source_path: PathBuf,
+    pub install_path: PathBuf,
+    pub raw_bytes: Vec<u8>,
+    pub sha256: String,
+    pub is_binary: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct ResolvedModule {
     pub id: String,
     pub layer_label: String,
     pub source_path: PathBuf,
     pub install_path: PathBuf,
-    pub summary: String,
-    pub content: String,
-    pub sha256: String,
-    /// `None` means included in all enabled runtimes; `Some(list)` scopes to those runtimes only.
+    pub references_install_dir: Option<PathBuf>,
+    pub when: String,
+    pub inline: Option<String>,
     pub runtimes: Option<Vec<RuntimeKind>>,
+    pub raw_content: String,
+    pub body: String,
+    pub sha256: String,
+    pub references: Vec<ResolvedReference>,
 }
 
-impl ResolvedProfile {
+impl ResolvedModule {
     pub fn applies_to(&self, runtime: RuntimeKind) -> bool {
         match &self.runtimes {
             None => true,
@@ -40,31 +57,38 @@ impl ResolvedProfile {
 }
 
 #[derive(Debug, Clone)]
-pub struct ResolvedDoc {
-    pub id: String,
-    pub layer_label: String,
-    pub source_path: PathBuf,
-    pub install_path: PathBuf,
-    pub content: String,
-    pub sha256: String,
-}
-
-#[derive(Debug, Clone)]
 pub struct RenderedBlock {
     pub content: String,
     pub sha256: String,
+    pub core_bytes: usize,
+    pub index_bytes: usize,
+    pub included_modules: Vec<String>,
+    pub excluded_modules: Vec<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct RuntimeBudgetRow {
+    pub runtime: RuntimeKind,
+    pub target_path: PathBuf,
+    pub core_bytes: usize,
+    pub index_bytes: usize,
+    pub managed_block_bytes: usize,
+    pub existing_user_bytes: usize,
+    pub total_projected_bytes: usize,
+    pub antigravity_headroom: Option<isize>,
+    pub included_modules: Vec<String>,
+    pub excluded_modules: Vec<String>,
+    pub block_sha256: String,
 }
 
 #[derive(Debug, Clone)]
 pub struct RenderedBundle {
-    pub identity_fragments: Vec<LayerFragment>,
-    pub agreement_fragments: Vec<LayerFragment>,
-    pub profiles: Vec<ResolvedProfile>,
-    pub docs: Vec<ResolvedDoc>,
-    /// Default full block containing all profiles (used for unscoped `kith render`).
+    pub core_fragments: Vec<CoreFragment>,
+    pub modules: Vec<ResolvedModule>,
+    /// Default full block containing all modules (used when `--runtime` is omitted).
     pub managed_block: String,
     pub block_sha256: String,
-    /// Runtime-specific blocks respecting `[profiles.<id>].runtimes` scoping.
+    /// Per-runtime compiled blocks honoring each module's `runtimes:` allowlist.
     pub blocks_by_runtime: BTreeMap<RuntimeKind, RenderedBlock>,
     pub input_sha256: String,
     pub layer_labels: Vec<String>,
@@ -77,57 +101,52 @@ impl RenderedBundle {
             .expect("enabled runtime always has a rendered block")
     }
 
-    pub fn block_bytes(&self) -> usize {
-        self.managed_block.len()
+    pub fn budget_rows(&self, env: &KithEnv, filter: Option<RuntimeKind>) -> Vec<RuntimeBudgetRow> {
+        let mut rows = Vec::new();
+        for (&rt, blk) in &self.blocks_by_runtime {
+            if filter.is_some() && filter != Some(rt) {
+                continue;
+            }
+            let target_path = rt.default_instruction_path(&env.home_dir);
+            let existing_user_bytes = measure_existing_unmanaged_bytes(&target_path, &env.home_dir);
+            let managed_block_bytes = blk.content.len() + 1; // + trailing newline
+            let separator = if existing_user_bytes > 0 { 2 } else { 0 };
+            let total_projected_bytes = existing_user_bytes + separator + managed_block_bytes;
+            let antigravity_headroom = if rt == RuntimeKind::Antigravity {
+                Some(ANTIGRAVITY_RULE_BYTE_LIMIT as isize - total_projected_bytes as isize)
+            } else {
+                None
+            };
+            rows.push(RuntimeBudgetRow {
+                runtime: rt,
+                target_path,
+                core_bytes: blk.core_bytes,
+                index_bytes: blk.index_bytes,
+                managed_block_bytes,
+                existing_user_bytes,
+                total_projected_bytes,
+                antigravity_headroom,
+                included_modules: blk.included_modules.clone(),
+                excluded_modules: blk.excluded_modules.clone(),
+                block_sha256: blk.sha256.clone(),
+            });
+        }
+        rows
     }
 
-    pub fn format_explain(&self, runtime_filter: Option<RuntimeKind>) -> String {
+    pub fn format_explain(&self, env: &KithEnv, runtime_filter: Option<RuntimeKind>) -> String {
         let mut out = String::new();
-        out.push_str("kith render provenance\n");
+        out.push_str("kith context budget & provenance\n");
         out.push_str(&format!("  layers: {}\n", self.layer_labels.join(" -> ")));
         out.push_str(&format!("  input_sha256: {}\n", self.input_sha256));
 
-        if let Some(rt) = runtime_filter
-            && let Some(blk) = self.blocks_by_runtime.get(&rt)
-        {
-            out.push_str(&format!("  runtime: {rt}\n"));
-            out.push_str(&format!("  block_sha256: {}\n", blk.sha256));
-            out.push_str(&format!(
-                "  block_bytes: {} / {} (Antigravity 24 KB rule limit)\n",
-                blk.content.len(),
-                ANTIGRAVITY_RULE_BYTE_LIMIT
-            ));
-        } else {
-            out.push_str(&format!("  default block_sha256: {}\n", self.block_sha256));
-            out.push_str(&format!(
-                "  default block_bytes: {} / {} (Antigravity 24 KB rule limit)\n",
-                self.block_bytes(),
-                ANTIGRAVITY_RULE_BYTE_LIMIT
-            ));
-            if self
-                .blocks_by_runtime
-                .values()
-                .any(|b| b.sha256 != self.block_sha256)
-            {
-                out.push_str("  per-runtime block sizes:\n");
-                for (rt, blk) in &self.blocks_by_runtime {
-                    out.push_str(&format!(
-                        "    - {:<12} {} B ({})\n",
-                        rt.as_str(),
-                        blk.content.len(),
-                        &blk.sha256[..12]
-                    ));
-                }
-            }
-        }
-
-        out.push_str("\n  identity fragments:\n");
-        if self.identity_fragments.is_empty() {
+        out.push_str("\n  always-loaded core fragments:\n");
+        if self.core_fragments.is_empty() {
             out.push_str("    (none)\n");
         } else {
-            for f in &self.identity_fragments {
+            for f in &self.core_fragments {
                 out.push_str(&format!(
-                    "    - [{}] {} ({} bytes)\n",
+                    "    - [{}] {} ({} B)\n",
                     f.layer_label,
                     f.source_path.display(),
                     f.content.len()
@@ -135,26 +154,12 @@ impl RenderedBundle {
             }
         }
 
-        out.push_str("\n  agreement fragments:\n");
-        if self.agreement_fragments.is_empty() {
+        out.push_str("\n  on-demand modules:\n");
+        if self.modules.is_empty() {
             out.push_str("    (none)\n");
         } else {
-            for f in &self.agreement_fragments {
-                out.push_str(&format!(
-                    "    - [{}] {} ({} bytes)\n",
-                    f.layer_label,
-                    f.source_path.display(),
-                    f.content.len()
-                ));
-            }
-        }
-
-        out.push_str("\n  on-demand profiles:\n");
-        if self.profiles.is_empty() {
-            out.push_str("    (none)\n");
-        } else {
-            for p in &self.profiles {
-                let scope = match &p.runtimes {
+            for m in &self.modules {
+                let scope = match &m.runtimes {
                     None => "all".to_string(),
                     Some(list) => list
                         .iter()
@@ -162,29 +167,58 @@ impl RenderedBundle {
                         .collect::<Vec<_>>()
                         .join(","),
                 };
+                let inline_tag = if m.inline.is_some() { " +inline" } else { "" };
+                let refs_tag = if m.references.is_empty() {
+                    String::new()
+                } else {
+                    format!(" +{} ref(s)", m.references.len())
+                };
                 out.push_str(&format!(
-                    "    - {} [runtimes: {}] [{}] {} -> {}\n",
-                    p.id,
-                    scope,
-                    p.layer_label,
-                    p.source_path.display(),
-                    p.install_path.display()
+                    "    - {} [runtimes: {}{}{}] ({})\n",
+                    m.id, scope, inline_tag, refs_tag, m.layer_label
+                ));
+                out.push_str(&format!("        when: {}\n", m.when));
+                if let Some(ref axiom) = m.inline {
+                    out.push_str(&format!("        inline: {axiom}\n"));
+                }
+                out.push_str(&format!(
+                    "        installed: {} ({} B)\n",
+                    m.install_path.display(),
+                    m.raw_content.len()
                 ));
             }
         }
 
-        if !self.docs.is_empty() {
-            out.push_str("\n  reference docs:\n");
-            for d in &self.docs {
+        out.push_str("\n  per-runtime context budget:\n");
+        for row in self.budget_rows(env, runtime_filter) {
+            let cap_str = match row.antigravity_headroom {
+                Some(rem) if rem >= 0 => format!(
+                    " | Antigravity cap: {} / {} B ({rem} B remaining)",
+                    row.total_projected_bytes, ANTIGRAVITY_RULE_BYTE_LIMIT
+                ),
+                Some(rem) => format!(
+                    " | EXCEEDS Antigravity 24 KB cap by {} B!",
+                    rem.unsigned_abs()
+                ),
+                None => String::new(),
+            };
+            out.push_str(&format!(
+                "    - {:<12} core={} B + index={} B + unmanaged={} B => total={} B{}\n",
+                row.runtime.as_str(),
+                row.core_bytes,
+                row.index_bytes,
+                row.existing_user_bytes,
+                row.total_projected_bytes,
+                cap_str
+            ));
+            if !row.excluded_modules.is_empty() {
                 out.push_str(&format!(
-                    "    - {} [{}] {} -> {}\n",
-                    d.id,
-                    d.layer_label,
-                    d.source_path.display(),
-                    d.install_path.display()
+                    "        excluded by runtime scope: {}\n",
+                    row.excluded_modules.join(", ")
                 ));
             }
         }
+
         out
     }
 }
@@ -196,25 +230,21 @@ pub fn render_bundle(env: &KithEnv, loaded: &LoadedConfig) -> Result<RenderedBun
         layers.push((
             format!("overlay:{}", ov.label),
             ov.path.clone(),
-            ov.allow_profile_override,
+            ov.allow_override,
         ));
     }
 
-    let mut identity_fragments = Vec::new();
-    let mut agreement_fragments = Vec::new();
-    let mut profile_map: BTreeMap<String, ResolvedProfile> = BTreeMap::new();
-    let mut doc_map: BTreeMap<String, ResolvedDoc> = BTreeMap::new();
+    let mut core_fragments = Vec::new();
+    let mut module_map: BTreeMap<String, ResolvedModule> = BTreeMap::new();
     let mut input_hasher = Sha256::new();
 
-    // Hash canonical manifest bytes so manifest changes show up in `input_sha256`.
     let manifest_bytes = std::fs::read(&loaded.manifest_path)
         .map_err(|e| KithError::io(&loaded.manifest_path, e))?;
     input_hasher.update(b"manifest\0");
     input_hasher.update(normalize_newlines_bytes(&manifest_bytes).as_bytes());
     input_hasher.update(b"\0");
 
-    let profiles_install_root = env.profiles_install_dir();
-    let docs_install_root = env.docs_install_dir();
+    let modules_install_root = env.modules_install_dir();
     let mut layer_labels = Vec::with_capacity(layers.len());
 
     for (label, root, allow_override) in &layers {
@@ -223,230 +253,147 @@ pub fn render_bundle(env: &KithEnv, loaded: &LoadedConfig) -> Result<RenderedBun
         input_hasher.update(label.as_bytes());
         input_hasher.update(b"\0");
 
-        if let Some(frag) = read_optional_markdown(root, "identity.md", label)? {
-            input_hasher.update(b"identity\0");
+        if let Some(frag) = read_optional_core(root, label)? {
+            input_hasher.update(b"core\0");
             input_hasher.update(frag.content.as_bytes());
             input_hasher.update(b"\0");
-            identity_fragments.push(frag);
+            core_fragments.push(frag);
         }
 
-        if let Some(frag) = read_optional_markdown(root, "agreements.md", label)? {
-            input_hasher.update(b"agreements\0");
-            input_hasher.update(frag.content.as_bytes());
-            input_hasher.update(b"\0");
-            agreement_fragments.push(frag);
-        }
-
-        // Collect `profiles/*.md`.
-        for (stem, path, content) in collect_markdown_dir(root, "profiles")? {
-            if let Some(existing) = profile_map.get(&stem)
+        let layer_modules = collect_layer_modules(root, label, &modules_install_root)?;
+        for module in layer_modules {
+            if let Some(existing) = module_map.get(&module.id)
                 && !allow_override
             {
                 return Err(KithError::Overlay(format!(
-                    "duplicate profile '{stem}' in layer '{label}' ({}) conflicts with layer '{}' ({}); set `allow_profile_override = true` on this overlay to replace it intentionally",
-                    path.display(),
+                    "duplicate module '{}' in layer '{}' ({}) conflicts with layer '{}' ({}); set `allow_override = true` on this overlay to replace the whole module intentionally",
+                    module.id,
+                    label,
+                    module.source_path.display(),
                     existing.layer_label,
                     existing.source_path.display()
                 )));
             }
-
-            let sha256 = sha256_hex(content.as_bytes());
-            let summary = extract_profile_summary(&content, &stem);
-            let install_path = profiles_install_root.join(format!("{stem}.md"));
-            let runtimes = loaded
-                .manifest
-                .profiles
-                .get(&stem)
-                .and_then(|c| c.runtimes.clone());
-
-            input_hasher.update(b"profile\0");
-            input_hasher.update(stem.as_bytes());
-            input_hasher.update(b"\0");
-            input_hasher.update(content.as_bytes());
-            input_hasher.update(b"\0");
-
-            profile_map.insert(
-                stem.clone(),
-                ResolvedProfile {
-                    id: stem,
-                    layer_label: label.clone(),
-                    source_path: path,
-                    install_path,
-                    summary,
-                    content,
-                    sha256,
-                    runtimes,
-                },
-            );
-        }
-
-        // Collect optional auxiliary `docs/*.md` installed alongside `profiles/`.
-        for (stem, path, content) in collect_markdown_dir(root, "docs")? {
-            if let Some(existing) = doc_map.get(&stem)
-                && !allow_override
-            {
-                return Err(KithError::Overlay(format!(
-                    "duplicate reference doc '{stem}' in layer '{label}' ({}) conflicts with layer '{}' ({}); set `allow_profile_override = true` on this overlay to replace it intentionally",
-                    path.display(),
-                    existing.layer_label,
-                    existing.source_path.display()
-                )));
-            }
-
-            let sha256 = sha256_hex(content.as_bytes());
-            let install_path = docs_install_root.join(format!("{stem}.md"));
-
-            input_hasher.update(b"doc\0");
-            input_hasher.update(stem.as_bytes());
-            input_hasher.update(b"\0");
-            input_hasher.update(content.as_bytes());
-            input_hasher.update(b"\0");
-
-            doc_map.insert(
-                stem.clone(),
-                ResolvedDoc {
-                    id: stem,
-                    layer_label: label.clone(),
-                    source_path: path,
-                    install_path,
-                    content,
-                    sha256,
-                },
-            );
+            // Whole-module replacement: replacing by id swaps both `module.md` and `references/`.
+            module_map.insert(module.id.clone(), module);
         }
     }
 
-    // Fail closed if `kith.toml` configures `[profiles.<id>]` for a missing profile file.
-    for configured_id in loaded.manifest.profiles.keys() {
-        if !profile_map.contains_key(configured_id) {
-            return Err(KithError::Config(format!(
-                "manifest configures `[profiles.{configured_id}]`, but no `profiles/{configured_id}.md` exists in base or overlays"
-            )));
-        }
-    }
-
-    if identity_fragments.is_empty() && agreement_fragments.is_empty() && profile_map.is_empty() {
+    if core_fragments.is_empty() && module_map.is_empty() {
         return Err(KithError::Config(format!(
-            "no content found in {} (expected identity.md, agreements.md, or profiles/*.md)",
+            "no content found in {} (expected core.md or modules/)",
             loaded.base_dir.display()
         )));
     }
 
-    let profiles: Vec<ResolvedProfile> = profile_map.into_values().collect();
-    let docs: Vec<ResolvedDoc> = doc_map.into_values().collect();
+    let modules: Vec<ResolvedModule> = module_map.into_values().collect();
+    for m in &modules {
+        input_hasher.update(b"module\0");
+        input_hasher.update(m.id.as_bytes());
+        input_hasher.update(b"\0");
+        input_hasher.update(m.sha256.as_bytes());
+        input_hasher.update(b"\0");
+        for r in &m.references {
+            input_hasher.update(b"ref\0");
+            input_hasher.update(r.rel_path.as_bytes());
+            input_hasher.update(b"\0");
+            input_hasher.update(r.sha256.as_bytes());
+            input_hasher.update(b"\0");
+        }
+    }
 
-    let all_refs: Vec<&ResolvedProfile> = profiles.iter().collect();
-    let managed_block =
-        assemble_managed_block(&identity_fragments, &agreement_fragments, &all_refs);
-    let block_sha256 = sha256_hex(managed_block.as_bytes());
+    let all_refs: Vec<&ResolvedModule> = modules.iter().collect();
+    let default_compiled = compile_block(&core_fragments, &all_refs, &[]);
 
     let mut blocks_by_runtime = BTreeMap::new();
     for &rt in &loaded.manifest.runtimes {
-        let rt_profiles: Vec<&ResolvedProfile> =
-            profiles.iter().filter(|p| p.applies_to(rt)).collect();
-        let content =
-            assemble_managed_block(&identity_fragments, &agreement_fragments, &rt_profiles);
-        let sha256 = sha256_hex(content.as_bytes());
-        blocks_by_runtime.insert(rt, RenderedBlock { content, sha256 });
+        let included: Vec<&ResolvedModule> = modules.iter().filter(|m| m.applies_to(rt)).collect();
+        let excluded: Vec<String> = modules
+            .iter()
+            .filter(|m| !m.applies_to(rt))
+            .map(|m| m.id.clone())
+            .collect();
+        blocks_by_runtime.insert(rt, compile_block(&core_fragments, &included, &excluded));
     }
 
     let input_sha256 = format!("{:x}", input_hasher.finalize());
 
     Ok(RenderedBundle {
-        identity_fragments,
-        agreement_fragments,
-        profiles,
-        docs,
-        managed_block,
-        block_sha256,
+        core_fragments,
+        modules,
+        managed_block: default_compiled.content,
+        block_sha256: default_compiled.sha256,
         blocks_by_runtime,
         input_sha256,
         layer_labels,
     })
 }
 
-fn collect_markdown_dir(root: &Path, subdir: &str) -> Result<Vec<(String, PathBuf, String)>> {
-    let dir = root.join(subdir);
-    if !dir.exists() {
-        return Ok(Vec::new());
-    }
-    ensure_inside_root(&dir, root)?;
-    if !dir.is_dir() {
-        return Err(KithError::Config(format!(
-            "expected directory at {}",
-            dir.display()
-        )));
-    }
-    let mut entries = Vec::new();
-    for entry in std::fs::read_dir(&dir).map_err(|e| KithError::io(&dir, e))? {
-        let entry = entry.map_err(|e| KithError::io(&dir, e))?;
-        entries.push(entry.path());
-    }
-    entries.sort();
-
-    let mut items = Vec::new();
-    for path in entries {
-        if path.extension().and_then(|e| e.to_str()) != Some("md") {
-            continue;
-        }
-        ensure_inside_root(&path, root)?;
-        if !path.is_file() {
-            continue;
-        }
-        let stem = path.file_stem().and_then(|s| s.to_str()).ok_or_else(|| {
-            KithError::Config(format!("invalid UTF-8 filename: {}", path.display()))
-        })?;
-        validate_profile_id(stem)?;
-        let raw = std::fs::read_to_string(&path).map_err(|e| KithError::io(&path, e))?;
-        let content = normalize_markdown(&raw);
-        items.push((stem.to_string(), path, content));
-    }
-    Ok(items)
-}
-
-fn assemble_managed_block(
-    identity: &[LayerFragment],
-    agreements: &[LayerFragment],
-    profiles: &[&ResolvedProfile],
-) -> String {
-    let mut sections: Vec<String> = Vec::new();
-
-    for frag in identity {
-        if !frag.content.trim().is_empty() {
-            sections.push(frag.content.trim().to_string());
+fn compile_block(
+    core_fragments: &[CoreFragment],
+    modules: &[&ResolvedModule],
+    excluded_modules: &[String],
+) -> RenderedBlock {
+    let mut core_parts: Vec<&str> = Vec::new();
+    for frag in core_fragments {
+        let trimmed = frag.content.trim();
+        if !trimmed.is_empty() {
+            core_parts.push(trimmed);
         }
     }
-    for frag in agreements {
-        if !frag.content.trim().is_empty() {
-            sections.push(frag.content.trim().to_string());
-        }
-    }
+    let core_section = core_parts.join("\n\n");
+    let core_bytes = core_section.len();
 
-    if !profiles.is_empty() {
-        let mut table = String::from(
-            "# On-demand role profiles\n\nRead only the profile relevant to the current task using your file-read tool:\n",
+    let index_section = if modules.is_empty() {
+        String::new()
+    } else {
+        let mut idx = String::from(
+            "# On-demand context modules\n\nMultiple modules may apply to a single task. Load every relevant module with your file-read tool before starting:\n",
         );
-        for p in profiles {
-            table.push_str(&format!(
-                "\n- **{}**: `{}` — {}",
-                p.id,
-                p.install_path.display(),
-                p.summary
-            ));
+        for m in modules {
+            idx.push_str(&format!("\n- **{}** — *when:* {}", m.id, m.when));
+            if let Some(ref axiom) = m.inline {
+                idx.push_str(&format!("\n  {axiom}"));
+            }
+            if let Some(ref refs_dir) = m.references_install_dir
+                && !m.references.is_empty()
+            {
+                idx.push_str(&format!(
+                    "\n  *read:* `{}` (+ {} reference file(s) in `{}`)",
+                    m.install_path.display(),
+                    m.references.len(),
+                    refs_dir.display()
+                ));
+            } else {
+                idx.push_str(&format!("\n  *read:* `{}`", m.install_path.display()));
+            }
         }
-        sections.push(table);
-    }
+        idx
+    };
+    let index_bytes = index_section.len();
 
-    let body = sections.join("\n\n");
-    format!("{MARKER_BEGIN}\n{body}\n{MARKER_END}")
+    let body = match (core_section.is_empty(), index_section.is_empty()) {
+        (true, true) => String::new(),
+        (false, true) => core_section,
+        (true, false) => index_section,
+        (false, false) => format!("{core_section}\n\n{index_section}"),
+    };
+
+    let content = format!("{MARKER_BEGIN}\n{body}\n{MARKER_END}");
+    let sha256 = sha256_hex(content.as_bytes());
+
+    RenderedBlock {
+        content,
+        sha256,
+        core_bytes,
+        index_bytes,
+        included_modules: modules.iter().map(|m| m.id.clone()).collect(),
+        excluded_modules: excluded_modules.to_vec(),
+    }
 }
 
-fn read_optional_markdown(
-    root: &Path,
-    filename: &str,
-    layer_label: &str,
-) -> Result<Option<LayerFragment>> {
-    let path = root.join(filename);
+fn read_optional_core(root: &Path, layer_label: &str) -> Result<Option<CoreFragment>> {
+    let path = root.join("core.md");
     if !path.exists() {
         return Ok(None);
     }
@@ -465,11 +412,229 @@ fn read_optional_markdown(
             path.display()
         )));
     }
-    Ok(Some(LayerFragment {
+    Ok(Some(CoreFragment {
         layer_label: layer_label.to_string(),
         source_path: path,
         content,
     }))
+}
+
+fn collect_layer_modules(
+    root: &Path,
+    layer_label: &str,
+    modules_install_root: &Path,
+) -> Result<Vec<ResolvedModule>> {
+    let dir = root.join("modules");
+    if !dir.exists() {
+        return Ok(Vec::new());
+    }
+    ensure_inside_root(&dir, root)?;
+    if !dir.is_dir() {
+        return Err(KithError::Config(format!(
+            "expected directory at {}",
+            dir.display()
+        )));
+    }
+
+    let mut entries = Vec::new();
+    for entry in std::fs::read_dir(&dir).map_err(|e| KithError::io(&dir, e))? {
+        let entry = entry.map_err(|e| KithError::io(&dir, e))?;
+        entries.push(entry.path());
+    }
+    entries.sort();
+
+    let mut seen_ids: BTreeMap<String, PathBuf> = BTreeMap::new();
+    let mut out = Vec::new();
+
+    for path in entries {
+        ensure_inside_root(&path, root)?;
+        if path.is_file() {
+            if path.extension().and_then(|e| e.to_str()) != Some("md") {
+                continue;
+            }
+            let stem = path.file_stem().and_then(|s| s.to_str()).ok_or_else(|| {
+                KithError::Config(format!("invalid UTF-8 filename: {}", path.display()))
+            })?;
+            validate_module_id(stem)?;
+            if let Some(prev) = seen_ids.insert(stem.to_string(), path.clone()) {
+                return Err(KithError::Config(format!(
+                    "ambiguous module '{stem}' in {}: both {} and {} exist",
+                    layer_label,
+                    prev.display(),
+                    path.display()
+                )));
+            }
+
+            let raw = std::fs::read_to_string(&path).map_err(|e| KithError::io(&path, e))?;
+            let normalized = normalize_markdown(&raw);
+            let parsed = parse_module_markdown(&normalized, &path)?;
+            let install_path = modules_install_root.join(format!("{stem}.md"));
+            let sha256 = sha256_hex(normalized.as_bytes());
+
+            out.push(ResolvedModule {
+                id: stem.to_string(),
+                layer_label: layer_label.to_string(),
+                source_path: path,
+                install_path,
+                references_install_dir: None,
+                when: parsed.frontmatter.when,
+                inline: parsed.frontmatter.inline,
+                runtimes: parsed.frontmatter.runtimes,
+                raw_content: normalized,
+                body: parsed.body,
+                sha256,
+                references: Vec::new(),
+            });
+        } else if path.is_dir() {
+            let id = path.file_name().and_then(|n| n.to_str()).ok_or_else(|| {
+                KithError::Config(format!("invalid UTF-8 folder name: {}", path.display()))
+            })?;
+            validate_module_id(id)?;
+            if let Some(prev) = seen_ids.insert(id.to_string(), path.clone()) {
+                return Err(KithError::Config(format!(
+                    "ambiguous module '{id}' in {}: both {} and {} exist",
+                    layer_label,
+                    prev.display(),
+                    path.display()
+                )));
+            }
+
+            let module_file = path.join("module.md");
+            if !module_file.is_file() {
+                return Err(KithError::Config(format!(
+                    "folder module '{}' is missing {}",
+                    id,
+                    module_file.display()
+                )));
+            }
+            ensure_inside_root(&module_file, root)?;
+
+            let raw = std::fs::read_to_string(&module_file)
+                .map_err(|e| KithError::io(&module_file, e))?;
+            let normalized = normalize_markdown(&raw);
+            let parsed = parse_module_markdown(&normalized, &module_file)?;
+            let module_install_dir = modules_install_root.join(id);
+            let install_path = module_install_dir.join("module.md");
+            let sha256 = sha256_hex(normalized.as_bytes());
+
+            let refs_src_dir = path.join("references");
+            let refs_install_dir = module_install_dir.join("references");
+            let references = if refs_src_dir.exists() {
+                ensure_inside_root(&refs_src_dir, root)?;
+                if !refs_src_dir.is_dir() {
+                    return Err(KithError::Config(format!(
+                        "expected directory at {}",
+                        refs_src_dir.display()
+                    )));
+                }
+                collect_references(&refs_src_dir, &refs_src_dir, root, &refs_install_dir)?
+            } else {
+                Vec::new()
+            };
+
+            out.push(ResolvedModule {
+                id: id.to_string(),
+                layer_label: layer_label.to_string(),
+                source_path: module_file,
+                install_path,
+                references_install_dir: if references.is_empty() {
+                    None
+                } else {
+                    Some(refs_install_dir)
+                },
+                when: parsed.frontmatter.when,
+                inline: parsed.frontmatter.inline,
+                runtimes: parsed.frontmatter.runtimes,
+                raw_content: normalized,
+                body: parsed.body,
+                sha256,
+                references,
+            });
+        }
+    }
+
+    Ok(out)
+}
+
+/// Recursively collect reference assets (text or binary screenshots), hashing
+/// non-UTF-8 assets as raw opaque byte blobs.
+fn collect_references(
+    base_refs_dir: &Path,
+    current_dir: &Path,
+    trusted_layer_root: &Path,
+    install_refs_root: &Path,
+) -> Result<Vec<ResolvedReference>> {
+    let mut entries = Vec::new();
+    for entry in std::fs::read_dir(current_dir).map_err(|e| KithError::io(current_dir, e))? {
+        let entry = entry.map_err(|e| KithError::io(current_dir, e))?;
+        entries.push(entry.path());
+    }
+    entries.sort();
+
+    let mut collected = Vec::new();
+    for path in entries {
+        ensure_inside_root(&path, trusted_layer_root)?;
+        if path.is_dir() {
+            let mut nested =
+                collect_references(base_refs_dir, &path, trusted_layer_root, install_refs_root)?;
+            collected.append(&mut nested);
+        } else if path.is_file() {
+            let rel = path.strip_prefix(base_refs_dir).map_err(|_| {
+                KithError::UnsafePath(format!("reference escapes {}", base_refs_dir.display()))
+            })?;
+            let rel_slash = rel
+                .components()
+                .map(|c| c.as_os_str().to_string_lossy().into_owned())
+                .collect::<Vec<_>>()
+                .join("/");
+            let install_path = install_refs_root.join(rel);
+            let raw_bytes = std::fs::read(&path).map_err(|e| KithError::io(&path, e))?;
+
+            let (canonical_bytes, is_binary) = match std::str::from_utf8(&raw_bytes) {
+                Ok(text) if !raw_bytes.contains(&0) => {
+                    (normalize_newlines(text).into_bytes(), false)
+                }
+                _ => (raw_bytes, true),
+            };
+            let sha256 = sha256_hex(&canonical_bytes);
+
+            collected.push(ResolvedReference {
+                rel_path: rel_slash,
+                source_path: path,
+                install_path,
+                raw_bytes: canonical_bytes,
+                sha256,
+                is_binary,
+            });
+        }
+    }
+    Ok(collected)
+}
+
+fn measure_existing_unmanaged_bytes(target_path: &Path, home_dir: &Path) -> usize {
+    let Ok(Some(bytes)) = read_regular_optional(target_path, home_dir) else {
+        return 0;
+    };
+    let Ok(text) = String::from_utf8(bytes) else {
+        return 0;
+    };
+    let normalized = normalize_newlines(&text);
+    match extract_block(&normalized, target_path) {
+        Ok(Some((start, end, _))) => {
+            let before = normalized[..start].trim_end_matches('\n');
+            let after = normalized[end..]
+                .trim_start_matches('\n')
+                .trim_end_matches('\n');
+            match (before.is_empty(), after.is_empty()) {
+                (true, true) => 0,
+                (false, true) => before.len(),
+                (true, false) => after.len(),
+                (false, false) => before.len() + 2 + after.len(),
+            }
+        }
+        Ok(None) => normalized.trim_end_matches('\n').len(),
+        Err(_) => normalized.len(),
+    }
 }
 
 fn ensure_inside_root(path: &Path, canonical_root: &Path) -> Result<()> {
@@ -484,37 +649,6 @@ fn ensure_inside_root(path: &Path, canonical_root: &Path) -> Result<()> {
     Ok(())
 }
 
-fn extract_profile_summary(content: &str, fallback_id: &str) -> String {
-    let mut heading: Option<String> = None;
-    for line in content.lines() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        if let Some(rest) = trimmed.strip_prefix('#') {
-            if heading.is_none() {
-                heading = Some(rest.trim_start_matches('#').trim().to_string());
-            }
-            continue;
-        }
-        let clean = trimmed.trim_start_matches(['-', '*', ' ']).trim();
-        if !clean.is_empty() {
-            return truncate_chars(clean, 140);
-        }
-    }
-    heading.unwrap_or_else(|| format!("{fallback_id} profile"))
-}
-
-fn truncate_chars(s: &str, max_chars: usize) -> String {
-    let mut iter = s.chars();
-    let collected: String = iter.by_ref().take(max_chars).collect();
-    if iter.next().is_some() {
-        format!("{collected}...")
-    } else {
-        collected
-    }
-}
-
 pub fn normalize_newlines(s: &str) -> String {
     s.replace("\r\n", "\n").replace('\r', "\n")
 }
@@ -525,7 +659,8 @@ fn normalize_newlines_bytes(bytes: &[u8]) -> String {
 }
 
 pub fn normalize_markdown(raw: &str) -> String {
-    let normalized = normalize_newlines(raw);
+    let stripped = raw.strip_prefix('\u{feff}').unwrap_or(raw);
+    let normalized = normalize_newlines(stripped);
     let trimmed = normalized.trim_end_matches('\n');
     if trimmed.is_empty() {
         String::new()
