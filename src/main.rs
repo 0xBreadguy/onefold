@@ -1,0 +1,345 @@
+use std::path::PathBuf;
+use std::process::ExitCode;
+
+use clap::{Args, Parser, Subcommand};
+
+use kith::check::{CheckOptions, run_check};
+use kith::config::{LoadedConfig, RuntimeKind};
+use kith::doctor::run_doctor;
+use kith::env::KithEnv;
+use kith::init::run_init;
+use kith::install::{apply_install, plan_install, uninstall};
+use kith::presets::Preset;
+use kith::render::render_bundle;
+use kith::t3::link_antigravity_bridges;
+use kith::targets::resolve_targets;
+
+#[derive(Debug, Parser)]
+#[command(
+    name = "kith",
+    version,
+    about = "Portable companion identity, role-profile, drift-doctor, and bounded-check harness for T3 Code"
+)]
+struct Cli {
+    /// Override home directory (defaults to $HOME / $KITH_HOME).
+    #[arg(long, global = true)]
+    home: Option<PathBuf>,
+
+    /// Override kith config directory (defaults to ~/.config/kith).
+    #[arg(long, global = true)]
+    config_dir: Option<PathBuf>,
+
+    /// Override kith data directory (defaults to ~/.local/share/kith).
+    #[arg(long, global = true)]
+    data_dir: Option<PathBuf>,
+
+    /// Override T3 Code state directory (defaults to ~/.t3/userdata).
+    #[arg(long, global = true)]
+    t3_state_dir: Option<PathBuf>,
+
+    #[command(subcommand)]
+    command: Commands,
+}
+
+#[derive(Debug, Subcommand)]
+enum Commands {
+    /// Initialize ~/.config/kith/ with a starter preset and inspect existing runtime files.
+    Init(InitArgs),
+
+    /// Render the merged managed block (and optional layer provenance) without writing files.
+    Render(RenderArgs),
+
+    /// Preview or apply managed instruction blocks and on-demand profiles across runtimes.
+    Install(InstallArgs),
+
+    /// Cleanly remove kith-managed blocks and owned profiles while preserving user content.
+    Uninstall(UninstallArgs),
+
+    /// Verify installed blocks, receipts, profile hashes, Antigravity caps, and T3 links.
+    Doctor(DoctorArgs),
+
+    /// T3 Code integration helpers.
+    T3(T3Args),
+
+    /// Run a verification command with bounded output, private scratch logs, and exact exit code.
+    Check(CheckArgs),
+}
+
+#[derive(Debug, Args)]
+struct InitArgs {
+    /// Starter preset to scaffold.
+    #[arg(long, value_enum, default_value_t = Preset::T3Standard)]
+    preset: Preset,
+
+    /// Import an existing runtime instruction file into ~/.config/kith/agreements.md (non-destructive).
+    #[arg(long)]
+    import: Option<RuntimeKind>,
+
+    /// Opt in to linking T3 Antigravity provider homes during `kith install --apply`.
+    #[arg(long)]
+    link_antigravity: bool,
+
+    /// Overwrite an existing ~/.config/kith/kith.toml.
+    #[arg(long)]
+    force: bool,
+}
+
+#[derive(Debug, Args)]
+struct RenderArgs {
+    /// Additional content-only overlay directory (may be passed multiple times).
+    #[arg(long = "overlay")]
+    overlays: Vec<PathBuf>,
+
+    /// Show layer provenance, hashes, and Antigravity byte budget instead of raw Markdown.
+    #[arg(long)]
+    explain: bool,
+}
+
+#[derive(Debug, Args)]
+struct InstallArgs {
+    /// Apply planned changes atomically (without --apply, runs a read-only preview).
+    #[arg(long)]
+    apply: bool,
+
+    /// Adopt an existing unmanaged or externally edited kith block.
+    #[arg(long)]
+    adopt: bool,
+
+    /// Additional content-only overlay directory (may be passed multiple times).
+    #[arg(long = "overlay")]
+    overlays: Vec<PathBuf>,
+}
+
+#[derive(Debug, Args)]
+struct UninstallArgs {
+    /// Execute removal (without --apply, runs a read-only preview).
+    #[arg(long)]
+    apply: bool,
+
+    /// Remove managed blocks even if they were modified externally.
+    #[arg(long)]
+    force: bool,
+}
+
+#[derive(Debug, Args)]
+struct DoctorArgs {
+    /// Additional content-only overlay directory (may be passed multiple times).
+    #[arg(long = "overlay")]
+    overlays: Vec<PathBuf>,
+
+    /// Probe runtime CLI binaries on PATH (without launching any model prompts).
+    #[arg(long)]
+    probe: bool,
+
+    /// Emit machine-readable JSON.
+    #[arg(long)]
+    json: bool,
+}
+
+#[derive(Debug, Args)]
+struct T3Args {
+    #[command(subcommand)]
+    command: T3Commands,
+}
+
+#[derive(Debug, Subcommand)]
+enum T3Commands {
+    /// Bridge T3 Antigravity provider homes (`<instance>/config/AGENTS.md` -> `~/.gemini/config/AGENTS.md`).
+    LinkAntigravity {
+        /// Create missing symlinks (without --apply, runs a read-only preview).
+        #[arg(long)]
+        apply: bool,
+    },
+}
+
+#[derive(Debug, Args)]
+struct CheckArgs {
+    /// Maximum initial lines kept on failure.
+    #[arg(long, default_value_t = 15)]
+    head: usize,
+
+    /// Maximum trailing lines kept on failure.
+    #[arg(long, default_value_t = 30)]
+    tail: usize,
+
+    /// Maximum trailing lines kept on pass.
+    #[arg(long, default_value_t = 8)]
+    pass_tail: usize,
+
+    /// Maximum summary bytes printed to stdout.
+    #[arg(long, default_value_t = 6144)]
+    max_bytes: usize,
+
+    /// Kill the child process tree after this many seconds (exits 124).
+    #[arg(long)]
+    timeout: Option<f64>,
+
+    /// Keep the full scratch log even when the command passes.
+    #[arg(long)]
+    keep: bool,
+
+    /// Short label for the summary line and log filename.
+    #[arg(long)]
+    label: Option<String>,
+
+    /// Command and arguments to execute after `--`.
+    #[arg(last = true, required = true)]
+    cmd: Vec<String>,
+}
+
+fn main() -> ExitCode {
+    let cli = Cli::parse();
+
+    // Fast path for `kith check`: avoid touching config/receipts so startup stays minimal.
+    if let Commands::Check(args) = cli.command {
+        let opts = CheckOptions {
+            head_lines: args.head,
+            tail_lines: args.tail,
+            pass_tail_lines: args.pass_tail,
+            max_bytes: args.max_bytes,
+            timeout_secs: args.timeout,
+            keep_log: args.keep,
+            label: args.label,
+            cwd: None,
+        };
+        let code = run_check(&args.cmd, &opts);
+        return ExitCode::from((code & 0xff) as u8);
+    }
+
+    match run(cli) {
+        Ok(code) => code,
+        Err(err) => {
+            eprintln!("kith: {err}");
+            ExitCode::from(1)
+        }
+    }
+}
+
+fn run(cli: Cli) -> kith::error::Result<ExitCode> {
+    let env = KithEnv::resolve(
+        cli.home.as_deref(),
+        cli.config_dir.as_deref(),
+        cli.data_dir.as_deref(),
+        cli.t3_state_dir.as_deref(),
+    )?;
+
+    match cli.command {
+        Commands::Init(args) => {
+            let report = run_init(
+                &env,
+                args.preset,
+                args.import,
+                args.link_antigravity,
+                args.force,
+            )?;
+            print!("{}", report.format_summary());
+            Ok(ExitCode::SUCCESS)
+        }
+        Commands::Render(args) => {
+            let loaded = LoadedConfig::load(&env, &args.overlays)?;
+            let bundle = render_bundle(&env, &loaded)?;
+            if args.explain {
+                print!("{}", bundle.format_explain());
+            } else {
+                println!("{}", bundle.managed_block);
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        Commands::Install(args) => {
+            let loaded = LoadedConfig::load(&env, &args.overlays)?;
+            let bundle = render_bundle(&env, &loaded)?;
+            let target_plan = resolve_targets(&env, &loaded);
+            let plan = plan_install(&env, &loaded, &bundle, &target_plan, args.adopt)?;
+            if args.apply {
+                let applied = apply_install(&env, &loaded, plan)?;
+                print!("{}", applied.format_preview(true));
+            } else {
+                print!("{}", plan.format_preview(false));
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        Commands::Uninstall(args) => {
+            let items = uninstall(&env, args.apply, args.force)?;
+            if items.is_empty() {
+                println!("kith uninstall: nothing to remove");
+                return Ok(ExitCode::SUCCESS);
+            }
+            println!(
+                "kith uninstall ({})",
+                if args.apply {
+                    "applied"
+                } else {
+                    "preview — pass --apply to remove"
+                }
+            );
+            for item in &items {
+                println!("  - {}: {}", item.path.display(), item.description);
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        Commands::Doctor(args) => {
+            let loaded = LoadedConfig::load(&env, &args.overlays)?;
+            let bundle = render_bundle(&env, &loaded)?;
+            let target_plan = resolve_targets(&env, &loaded);
+            let report = run_doctor(&env, &loaded, &bundle, &target_plan, args.probe)?;
+            if args.json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&report).expect("doctor report serializes")
+                );
+            } else {
+                print!("{}", report.format_human());
+            }
+            Ok(if report.ok {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::from(1)
+            })
+        }
+        Commands::T3(args) => match args.command {
+            T3Commands::LinkAntigravity { apply } => {
+                let state_dir = LoadedConfig::load(&env, &[])
+                    .map(|c| c.effective_t3_state_dir)
+                    .unwrap_or_else(|_| env.t3_state_dir.clone());
+                let actions = link_antigravity_bridges(&env, &state_dir, apply)?;
+                if actions.is_empty() {
+                    println!(
+                        "kith t3 link-antigravity: no T3 Antigravity provider homes found under {}",
+                        state_dir.display()
+                    );
+                    return Ok(ExitCode::SUCCESS);
+                }
+                println!(
+                    "kith t3 link-antigravity ({})",
+                    if apply {
+                        "applied"
+                    } else {
+                        "preview — pass --apply to create links"
+                    }
+                );
+                let mut had_problem = false;
+                for a in &actions {
+                    println!(
+                        "  - [{:?}] {} -> {}",
+                        a.outcome,
+                        a.link_path.display(),
+                        a.target_path.display()
+                    );
+                    if matches!(
+                        a.outcome,
+                        kith::t3::BridgeActionOutcome::SkippedConflict(_)
+                            | kith::t3::BridgeActionOutcome::FailedPrivilege(_)
+                    ) {
+                        had_problem = true;
+                    }
+                }
+                Ok(if had_problem {
+                    ExitCode::from(1)
+                } else {
+                    ExitCode::SUCCESS
+                })
+            }
+        },
+        Commands::Check(_) => unreachable!("handled in main fast path"),
+    }
+}

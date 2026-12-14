@@ -1,0 +1,197 @@
+use std::path::PathBuf;
+
+use crate::config::RuntimeKind;
+use crate::env::KithEnv;
+use crate::error::{KithError, Result};
+use crate::fs_safe::atomic_write;
+use crate::markers::{RemoveOutcome, extract_block, remove_block};
+use crate::presets::{Preset, build_preset};
+use crate::render::normalize_markdown;
+use crate::t3::discover_t3;
+
+#[derive(Debug, Clone)]
+pub struct DiscoveredInstructionFile {
+    pub runtime: RuntimeKind,
+    pub path: PathBuf,
+    pub bytes: usize,
+    pub lines: usize,
+    pub has_kith_block: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct InitReport {
+    pub config_dir: PathBuf,
+    pub discovered_files: Vec<DiscoveredInstructionFile>,
+    pub imported_from: Option<(RuntimeKind, PathBuf)>,
+    pub antigravity_homes_found: usize,
+    pub link_antigravity_enabled: bool,
+}
+
+impl InitReport {
+    pub fn format_summary(&self) -> String {
+        let mut out = String::new();
+        out.push_str(&format!(
+            "Initialized kith config at {}\n",
+            self.config_dir.display()
+        ));
+
+        out.push_str("\nExisting runtime instruction files discovered (left untouched by init):\n");
+        if self.discovered_files.is_empty() {
+            out.push_str("  (none found)\n");
+        } else {
+            for f in &self.discovered_files {
+                let block_note = if f.has_kith_block {
+                    " [contains kith block]"
+                } else {
+                    " [preserved outside kith block on install]"
+                };
+                out.push_str(&format!(
+                    "  - {:<12} {} ({} lines, {} B){}\n",
+                    f.runtime.as_str(),
+                    f.path.display(),
+                    f.lines,
+                    f.bytes,
+                    block_note
+                ));
+            }
+        }
+
+        if let Some((rt, ref src)) = self.imported_from {
+            out.push_str(&format!(
+                "\nImported existing {} instructions from {} into {}.\n",
+                rt,
+                src.display(),
+                self.config_dir.join("agreements.md").display()
+            ));
+            out.push_str("Original runtime files were not modified.\n");
+        } else if !self.discovered_files.is_empty() {
+            out.push_str(
+                "\nTip: Your existing files stay untouched outside `<!-- kith:begin --> ... <!-- kith:end -->`.\n",
+            );
+            out.push_str(
+                "     To consolidate an existing file into `~/.config/kith/agreements.md`, rerun with `--import <runtime> --force`.\n",
+            );
+        }
+
+        if self.antigravity_homes_found > 0 {
+            out.push_str(&format!(
+                "\nDetected {} T3 Antigravity provider home(s) (t3.link_antigravity = {}).\n",
+                self.antigravity_homes_found, self.link_antigravity_enabled
+            ));
+            if !self.link_antigravity_enabled {
+                out.push_str(
+                    "  Run `kith t3 link-antigravity --apply` after install (or set `link_antigravity = true` in kith.toml).\n",
+                );
+            }
+        }
+
+        out.push_str("\nNext steps:\n");
+        out.push_str(
+            "  1. Review ~/.config/kith/{kith.toml,identity.md,agreements.md,profiles/}\n",
+        );
+        out.push_str("  2. Preview changes (zero edits):  kith install\n");
+        out.push_str("  3. Apply atomically with backups: kith install --apply\n");
+        out.push_str("  4. Verify live state:             kith doctor\n");
+        out
+    }
+}
+
+pub fn run_init(
+    env: &KithEnv,
+    preset: Preset,
+    import_runtime: Option<RuntimeKind>,
+    link_antigravity: bool,
+    force: bool,
+) -> Result<InitReport> {
+    let manifest_path = env.config_dir.join("kith.toml");
+    if manifest_path.exists() && !force {
+        return Err(KithError::Config(format!(
+            "config already exists at {} (pass --force to re-initialize)",
+            manifest_path.display()
+        )));
+    }
+
+    let discovered_files = scan_existing_runtime_files(env);
+    let t3 = discover_t3(env, &env.t3_state_dir);
+
+    let mut imported_agreements: Option<(RuntimeKind, PathBuf, String)> = None;
+    if let Some(rt) = import_runtime {
+        let src_path = rt.default_instruction_path(&env.home_dir);
+        if !src_path.is_file() {
+            return Err(KithError::Config(format!(
+                "cannot --import {rt}: file does not exist at {}",
+                src_path.display()
+            )));
+        }
+        let raw = std::fs::read_to_string(&src_path).map_err(|e| KithError::io(&src_path, e))?;
+        let cleaned = match remove_block(&raw, &src_path)? {
+            RemoveOutcome::NotPresent => normalize_markdown(&raw),
+            RemoveOutcome::DeleteFile => String::new(),
+            RemoveOutcome::Rewrite { new_content, .. } => normalize_markdown(&new_content),
+        };
+        if cleaned.trim().is_empty() {
+            return Err(KithError::Config(format!(
+                "cannot --import {rt}: {} contains no content outside kith markers",
+                src_path.display()
+            )));
+        }
+        imported_agreements = Some((rt, src_path, cleaned));
+    }
+
+    let bundle = build_preset(preset, RuntimeKind::ALL, link_antigravity);
+
+    atomic_write(&manifest_path, bundle.manifest_toml.as_bytes(), 0o600)?;
+    atomic_write(
+        &env.config_dir.join("identity.md"),
+        bundle.identity_md.as_bytes(),
+        0o600,
+    )?;
+
+    let agreements_content = imported_agreements
+        .as_ref()
+        .map(|(_, _, text)| text.as_str())
+        .unwrap_or(bundle.agreements_md);
+    atomic_write(
+        &env.config_dir.join("agreements.md"),
+        agreements_content.as_bytes(),
+        0o600,
+    )?;
+
+    let profiles_dir = env.config_dir.join("profiles");
+    for (name, content) in bundle.profiles {
+        atomic_write(
+            &profiles_dir.join(format!("{name}.md")),
+            content.as_bytes(),
+            0o600,
+        )?;
+    }
+
+    Ok(InitReport {
+        config_dir: env.config_dir.clone(),
+        discovered_files,
+        imported_from: imported_agreements.map(|(rt, p, _)| (rt, p)),
+        antigravity_homes_found: t3.antigravity_homes.len(),
+        link_antigravity_enabled: link_antigravity,
+    })
+}
+
+pub fn scan_existing_runtime_files(env: &KithEnv) -> Vec<DiscoveredInstructionFile> {
+    let mut found = Vec::new();
+    for &rt in RuntimeKind::ALL {
+        let path = rt.default_instruction_path(&env.home_dir);
+        if let Ok(meta) = std::fs::symlink_metadata(&path)
+            && meta.is_file()
+            && let Ok(text) = std::fs::read_to_string(&path)
+        {
+            let has_kith_block = extract_block(&text, &path).ok().flatten().is_some();
+            found.push(DiscoveredInstructionFile {
+                runtime: rt,
+                path,
+                bytes: text.len(),
+                lines: text.lines().count(),
+                has_kith_block,
+            });
+        }
+    }
+    found
+}
