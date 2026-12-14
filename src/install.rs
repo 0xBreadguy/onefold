@@ -21,13 +21,14 @@ pub struct PlannedTargetWrite {
     pub action: SpliceAction,
     pub original_bytes: Option<Vec<u8>>,
     pub new_content: String,
+    pub block_sha256: String,
     pub preserved_user_lines: usize,
     pub total_bytes: usize,
     pub needs_first_touch_backup: bool,
 }
 
 #[derive(Debug, Clone)]
-pub struct PlannedProfileWrite {
+pub struct PlannedAuxWrite {
     pub id: String,
     pub install_path: PathBuf,
     pub content: String,
@@ -37,7 +38,7 @@ pub struct PlannedProfileWrite {
 }
 
 #[derive(Debug, Clone)]
-pub struct PlannedProfileRemoval {
+pub struct PlannedAuxRemoval {
     pub id: String,
     pub install_path: PathBuf,
     pub expected_bytes: Vec<u8>,
@@ -47,8 +48,10 @@ pub struct PlannedProfileRemoval {
 pub struct InstallPlan {
     pub layer_labels: Vec<String>,
     pub targets: Vec<PlannedTargetWrite>,
-    pub profiles: Vec<PlannedProfileWrite>,
-    pub profile_removals: Vec<PlannedProfileRemoval>,
+    pub profiles: Vec<PlannedAuxWrite>,
+    pub profile_removals: Vec<PlannedAuxRemoval>,
+    pub docs: Vec<PlannedAuxWrite>,
+    pub doc_removals: Vec<PlannedAuxRemoval>,
     pub bridge_actions: Vec<BridgeAction>,
     pub block_sha256: String,
     pub input_sha256: String,
@@ -68,6 +71,8 @@ impl InstallPlan {
             .any(|t| t.action != SpliceAction::Unchanged)
             || self.profiles.iter().any(|p| p.changed)
             || !self.profile_removals.is_empty()
+            || self.docs.iter().any(|d| d.changed)
+            || !self.doc_removals.is_empty()
             || self
                 .bridge_actions
                 .iter()
@@ -132,33 +137,11 @@ impl InstallPlan {
         }
 
         out.push_str("\n  on-demand profiles:\n");
-        if self.profiles.is_empty() && self.profile_removals.is_empty() {
-            out.push_str("    (none)\n");
-        } else {
-            for p in &self.profiles {
-                let verb = if p.changed {
-                    if p.original_bytes.is_some() {
-                        "update"
-                    } else {
-                        "create"
-                    }
-                } else {
-                    "unchanged"
-                };
-                out.push_str(&format!(
-                    "    - [{}] {} -> {}\n",
-                    verb,
-                    p.id,
-                    p.install_path.display()
-                ));
-            }
-            for rem in &self.profile_removals {
-                out.push_str(&format!(
-                    "    - [remove retired] {} ({})\n",
-                    rem.id,
-                    rem.install_path.display()
-                ));
-            }
+        format_aux_section(&mut out, &self.profiles, &self.profile_removals);
+
+        if !self.docs.is_empty() || !self.doc_removals.is_empty() {
+            out.push_str("\n  reference docs:\n");
+            format_aux_section(&mut out, &self.docs, &self.doc_removals);
         }
 
         if !self.bridge_actions.is_empty() {
@@ -177,6 +160,41 @@ impl InstallPlan {
     }
 }
 
+fn format_aux_section(
+    out: &mut String,
+    writes: &[PlannedAuxWrite],
+    removals: &[PlannedAuxRemoval],
+) {
+    if writes.is_empty() && removals.is_empty() {
+        out.push_str("    (none)\n");
+        return;
+    }
+    for item in writes {
+        let verb = if item.changed {
+            if item.original_bytes.is_some() {
+                "update"
+            } else {
+                "create"
+            }
+        } else {
+            "unchanged"
+        };
+        out.push_str(&format!(
+            "    - [{}] {} -> {}\n",
+            verb,
+            item.id,
+            item.install_path.display()
+        ));
+    }
+    for rem in removals {
+        out.push_str(&format!(
+            "    - [remove retired] {} ({})\n",
+            rem.id,
+            rem.install_path.display()
+        ));
+    }
+}
+
 pub fn plan_install(
     env: &KithEnv,
     loaded: &LoadedConfig,
@@ -188,6 +206,7 @@ pub fn plan_install(
     let mut planned_targets = Vec::new();
 
     for target in &target_plan.targets {
+        let rt_block = bundle.block_for(target.runtime);
         let original_bytes = read_regular_optional(&target.instruction_path, &env.home_dir)?;
         let existing_text = match &original_bytes {
             Some(bytes) => Some(String::from_utf8(bytes.clone()).map_err(|_| {
@@ -201,14 +220,13 @@ pub fn plan_install(
 
         let outcome = splice_block(
             existing_text.as_deref(),
-            &bundle.managed_block,
+            &rt_block.content,
             &target.instruction_path,
         )?;
 
         let key = ReceiptStore::target_key(&target.instruction_path);
         let existing_receipt = receipts.targets.get(&key);
 
-        // Fail closed on unmanaged or externally tampered `kith` blocks unless `--adopt`.
         if let Some(ref on_disk_block_sha) = outcome.existing_block_sha256 {
             match existing_receipt {
                 Some(rec) if &rec.block_sha256 != on_disk_block_sha && !adopt => {
@@ -248,70 +266,42 @@ pub fn plan_install(
             action: outcome.action,
             original_bytes,
             new_content: outcome.new_content,
+            block_sha256: rt_block.sha256.clone(),
             preserved_user_lines: outcome.preserved_user_lines,
             total_bytes,
             needs_first_touch_backup,
         });
     }
 
-    // Plan profile writes under `~/.local/share/kith/profiles/`.
-    let mut planned_profiles = Vec::new();
-    let mut active_profile_ids = BTreeSet::new();
-    for profile in &bundle.profiles {
-        active_profile_ids.insert(profile.id.clone());
-        let original_bytes = read_regular_optional(&profile.install_path, &env.data_dir)?;
-        if let Some(ref bytes) = original_bytes {
-            let on_disk_sha =
-                sha256_hex(normalize_newlines(&String::from_utf8_lossy(bytes)).as_bytes());
-            if let Some(rec) = receipts.profiles.get(&profile.id)
-                && rec.sha256 != on_disk_sha
-                && !adopt
-            {
-                return Err(KithError::OwnershipConflict {
-                    path: profile.install_path.clone(),
-                    reason: "installed profile was modified externally; pass --adopt to overwrite"
-                        .into(),
-                });
-            }
-        }
-        let changed = original_bytes
-            .as_deref()
-            .map(|b| b != profile.content.as_bytes())
-            .unwrap_or(true);
-        planned_profiles.push(PlannedProfileWrite {
-            id: profile.id.clone(),
-            install_path: profile.install_path.clone(),
-            content: profile.content.clone(),
-            sha256: profile.sha256.clone(),
-            original_bytes,
-            changed,
-        });
-    }
+    let (planned_profiles, profile_removals) = plan_aux_group(
+        env,
+        bundle.profiles.iter().map(|p| {
+            (
+                p.id.as_str(),
+                &p.install_path,
+                p.content.as_str(),
+                p.sha256.as_str(),
+            )
+        }),
+        &receipts.profiles,
+        "profile",
+        adopt,
+    )?;
 
-    // Plan cleanup of previously owned profiles that were removed from config.
-    let mut profile_removals = Vec::new();
-    for (id, rec) in &receipts.profiles {
-        if active_profile_ids.contains(id) {
-            continue;
-        }
-        if let Some(bytes) = read_regular_optional(&rec.install_path, &env.data_dir)? {
-            let on_disk_sha =
-                sha256_hex(normalize_newlines(&String::from_utf8_lossy(&bytes)).as_bytes());
-            if on_disk_sha != rec.sha256 && !adopt {
-                return Err(KithError::OwnershipConflict {
-                    path: rec.install_path.clone(),
-                    reason:
-                        "retired profile was edited externally; refusing to delete without --adopt"
-                            .into(),
-                });
-            }
-            profile_removals.push(PlannedProfileRemoval {
-                id: id.clone(),
-                install_path: rec.install_path.clone(),
-                expected_bytes: bytes,
-            });
-        }
-    }
+    let (planned_docs, doc_removals) = plan_aux_group(
+        env,
+        bundle.docs.iter().map(|d| {
+            (
+                d.id.as_str(),
+                &d.install_path,
+                d.content.as_str(),
+                d.sha256.as_str(),
+            )
+        }),
+        &receipts.docs,
+        "reference doc",
+        adopt,
+    )?;
 
     let bridge_actions = if loaded.manifest.t3.link_antigravity {
         link_antigravity_bridges(env, &loaded.effective_t3_state_dir, false)?
@@ -324,10 +314,81 @@ pub fn plan_install(
         targets: planned_targets,
         profiles: planned_profiles,
         profile_removals,
+        docs: planned_docs,
+        doc_removals,
         bridge_actions,
         block_sha256: bundle.block_sha256.clone(),
         input_sha256: bundle.input_sha256.clone(),
     })
+}
+
+fn plan_aux_group<'a>(
+    env: &KithEnv,
+    items: impl Iterator<Item = (&'a str, &'a PathBuf, &'a str, &'a str)>,
+    existing_receipts: &std::collections::BTreeMap<String, ProfileReceipt>,
+    kind_label: &str,
+    adopt: bool,
+) -> Result<(Vec<PlannedAuxWrite>, Vec<PlannedAuxRemoval>)> {
+    let mut writes = Vec::new();
+    let mut active_ids = BTreeSet::new();
+
+    for (id, install_path, content, sha256) in items {
+        active_ids.insert(id.to_string());
+        let original_bytes = read_regular_optional(install_path, &env.data_dir)?;
+        if let Some(ref bytes) = original_bytes {
+            let on_disk_sha =
+                sha256_hex(normalize_newlines(&String::from_utf8_lossy(bytes)).as_bytes());
+            if let Some(rec) = existing_receipts.get(id)
+                && rec.sha256 != on_disk_sha
+                && !adopt
+            {
+                return Err(KithError::OwnershipConflict {
+                    path: install_path.clone(),
+                    reason: format!(
+                        "installed {kind_label} was modified externally; pass --adopt to overwrite"
+                    ),
+                });
+            }
+        }
+        let changed = original_bytes
+            .as_deref()
+            .map(|b| b != content.as_bytes())
+            .unwrap_or(true);
+        writes.push(PlannedAuxWrite {
+            id: id.to_string(),
+            install_path: install_path.clone(),
+            content: content.to_string(),
+            sha256: sha256.to_string(),
+            original_bytes,
+            changed,
+        });
+    }
+
+    let mut removals = Vec::new();
+    for (id, rec) in existing_receipts {
+        if active_ids.contains(id) {
+            continue;
+        }
+        if let Some(bytes) = read_regular_optional(&rec.install_path, &env.data_dir)? {
+            let on_disk_sha =
+                sha256_hex(normalize_newlines(&String::from_utf8_lossy(&bytes)).as_bytes());
+            if on_disk_sha != rec.sha256 && !adopt {
+                return Err(KithError::OwnershipConflict {
+                    path: rec.install_path.clone(),
+                    reason: format!(
+                        "retired {kind_label} was edited externally; refusing to delete without --adopt"
+                    ),
+                });
+            }
+            removals.push(PlannedAuxRemoval {
+                id: id.clone(),
+                install_path: rec.install_path.clone(),
+                expected_bytes: bytes,
+            });
+        }
+    }
+
+    Ok((writes, removals))
 }
 
 pub fn apply_install(
@@ -348,42 +409,24 @@ pub fn apply_install(
                 });
             }
         }
-        for p in &plan.profiles {
+        for p in plan.profiles.iter().chain(plan.docs.iter()) {
             let current = read_regular_optional(&p.install_path, &env.data_dir)?;
             if current != p.original_bytes {
                 return Err(KithError::OwnershipConflict {
                     path: p.install_path.clone(),
-                    reason: "profile destination changed during apply; rerun `kith install`".into(),
+                    reason: "installed asset changed during apply; rerun `kith install`".into(),
                 });
             }
         }
 
-        // Write profiles first so pointers inside runtime instruction files resolve immediately.
-        for p in &plan.profiles {
-            if p.changed {
-                assert_safe_target(&p.install_path, &env.data_dir)?;
-                atomic_write(&p.install_path, p.content.as_bytes(), 0o600)?;
-            }
-            receipts.profiles.insert(
-                p.id.clone(),
-                ProfileReceipt {
-                    install_path: p.install_path.clone(),
-                    sha256: p.sha256.clone(),
-                },
-            );
-        }
+        apply_aux_group(
+            env,
+            &plan.profiles,
+            &plan.profile_removals,
+            &mut receipts.profiles,
+        )?;
+        apply_aux_group(env, &plan.docs, &plan.doc_removals, &mut receipts.docs)?;
 
-        // Remove retired owned profiles.
-        for rem in &plan.profile_removals {
-            let current = read_regular_optional(&rem.install_path, &env.data_dir)?;
-            if current.as_deref() == Some(rem.expected_bytes.as_slice()) {
-                std::fs::remove_file(&rem.install_path)
-                    .map_err(|e| KithError::io(&rem.install_path, e))?;
-            }
-            receipts.profiles.remove(&rem.id);
-        }
-
-        // Write runtime instruction files atomically with first-touch backups.
         for t in &plan.targets {
             let key = ReceiptStore::target_key(&t.path);
             let mut backup_path = receipts
@@ -411,7 +454,7 @@ pub fn apply_install(
                 key,
                 TargetReceipt {
                     runtime: t.runtime,
-                    block_sha256: plan.block_sha256.clone(),
+                    block_sha256: t.block_sha256.clone(),
                     input_sha256: plan.input_sha256.clone(),
                     first_touch_backup: backup_path,
                 },
@@ -431,12 +474,43 @@ pub fn apply_install(
     })
 }
 
+fn apply_aux_group(
+    env: &KithEnv,
+    writes: &[PlannedAuxWrite],
+    removals: &[PlannedAuxRemoval],
+    receipts_map: &mut std::collections::BTreeMap<String, ProfileReceipt>,
+) -> Result<()> {
+    for item in writes {
+        if item.changed {
+            assert_safe_target(&item.install_path, &env.data_dir)?;
+            atomic_write(&item.install_path, item.content.as_bytes(), 0o600)?;
+        }
+        receipts_map.insert(
+            item.id.clone(),
+            ProfileReceipt {
+                install_path: item.install_path.clone(),
+                sha256: item.sha256.clone(),
+            },
+        );
+    }
+    for rem in removals {
+        let current = read_regular_optional(&rem.install_path, &env.data_dir)?;
+        if current.as_deref() == Some(rem.expected_bytes.as_slice()) {
+            std::fs::remove_file(&rem.install_path)
+                .map_err(|e| KithError::io(&rem.install_path, e))?;
+        }
+        receipts_map.remove(&rem.id);
+    }
+    Ok(())
+}
+
 pub fn uninstall(env: &KithEnv, apply: bool, force: bool) -> Result<Vec<UninstallItem>> {
     let run = || -> Result<Vec<UninstallItem>> {
         let mut receipts = ReceiptStore::load(&env.receipts_path())?;
         let mut items = Vec::new();
         let mut keys_to_remove = Vec::new();
         let mut profiles_to_remove = Vec::new();
+        let mut docs_to_remove = Vec::new();
 
         for (key, rec) in &receipts.targets {
             let path = PathBuf::from(key);
@@ -488,28 +562,24 @@ pub fn uninstall(env: &KithEnv, apply: bool, force: bool) -> Result<Vec<Uninstal
             keys_to_remove.push(key.clone());
         }
 
-        for (id, rec) in &receipts.profiles {
-            if let Some(bytes) = read_regular_optional(&rec.install_path, &env.data_dir)? {
-                let on_disk_sha =
-                    sha256_hex(normalize_newlines(&String::from_utf8_lossy(&bytes)).as_bytes());
-                if on_disk_sha != rec.sha256 && !force {
-                    return Err(KithError::OwnershipConflict {
-                        path: rec.install_path.clone(),
-                        reason: "installed profile was edited externally; refusing to remove without --force".into(),
-                    });
-                }
-                items.push(UninstallItem {
-                    path: rec.install_path.clone(),
-                    description: format!("remove installed profile '{id}'"),
-                    preserved_user_lines: 0,
-                });
-                if apply {
-                    std::fs::remove_file(&rec.install_path)
-                        .map_err(|e| KithError::io(&rec.install_path, e))?;
-                }
-            }
-            profiles_to_remove.push(id.clone());
-        }
+        collect_aux_uninstall(
+            env,
+            &receipts.profiles,
+            "profile",
+            apply,
+            force,
+            &mut items,
+            &mut profiles_to_remove,
+        )?;
+        collect_aux_uninstall(
+            env,
+            &receipts.docs,
+            "reference doc",
+            apply,
+            force,
+            &mut items,
+            &mut docs_to_remove,
+        )?;
 
         if apply {
             for k in keys_to_remove {
@@ -517,6 +587,9 @@ pub fn uninstall(env: &KithEnv, apply: bool, force: bool) -> Result<Vec<Uninstal
             }
             for p in profiles_to_remove {
                 receipts.profiles.remove(&p);
+            }
+            for d in docs_to_remove {
+                receipts.docs.remove(&d);
             }
             receipts.save(&env.receipts_path())?;
         }
@@ -529,4 +602,40 @@ pub fn uninstall(env: &KithEnv, apply: bool, force: bool) -> Result<Vec<Uninstal
     } else {
         run()
     }
+}
+
+fn collect_aux_uninstall(
+    env: &KithEnv,
+    map: &std::collections::BTreeMap<String, ProfileReceipt>,
+    kind_label: &str,
+    apply: bool,
+    force: bool,
+    items: &mut Vec<UninstallItem>,
+    removed_ids: &mut Vec<String>,
+) -> Result<()> {
+    for (id, rec) in map {
+        if let Some(bytes) = read_regular_optional(&rec.install_path, &env.data_dir)? {
+            let on_disk_sha =
+                sha256_hex(normalize_newlines(&String::from_utf8_lossy(&bytes)).as_bytes());
+            if on_disk_sha != rec.sha256 && !force {
+                return Err(KithError::OwnershipConflict {
+                    path: rec.install_path.clone(),
+                    reason: format!(
+                        "installed {kind_label} was edited externally; refusing to remove without --force"
+                    ),
+                });
+            }
+            items.push(UninstallItem {
+                path: rec.install_path.clone(),
+                description: format!("remove installed {kind_label} '{id}'"),
+                preserved_user_lines: 0,
+            });
+            if apply {
+                std::fs::remove_file(&rec.install_path)
+                    .map_err(|e| KithError::io(&rec.install_path, e))?;
+            }
+        }
+        removed_ids.push(id.clone());
+    }
+    Ok(())
 }

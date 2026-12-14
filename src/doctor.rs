@@ -48,6 +48,7 @@ pub struct DoctorReport {
     pub block_sha256: String,
     pub targets: Vec<TargetDoctorRow>,
     pub profiles: Vec<ProfileDoctorRow>,
+    pub docs: Vec<ProfileDoctorRow>,
     pub t3_antigravity_homes_total: usize,
     pub t3_antigravity_homes_linked: usize,
     pub t3_findings: Vec<String>,
@@ -116,6 +117,28 @@ impl DoctorReport {
                     p.path.display()
                 ));
                 for finding in &p.findings {
+                    out.push_str(&format!("        ! {finding}\n"));
+                }
+            }
+        }
+
+        if !self.docs.is_empty() {
+            out.push_str("\n  installed reference docs:\n");
+            for d in &self.docs {
+                let status = match d.health {
+                    TargetHealth::Ok => "ok",
+                    TargetHealth::Outdated => "outdated",
+                    TargetHealth::Tampered => "tampered",
+                    TargetHealth::Missing => "missing",
+                    TargetHealth::Conflict => "conflict",
+                };
+                out.push_str(&format!(
+                    "    - {:<16} {:<9} {}\n",
+                    d.id,
+                    status,
+                    d.path.display()
+                ));
+                for finding in &d.findings {
                     out.push_str(&format!("        ! {finding}\n"));
                 }
             }
@@ -219,7 +242,8 @@ pub fn run_doctor(
                                     TargetHealth::Tampered
                                 }
                                 Some(rec)
-                                    if rec.block_sha256 != bundle.block_sha256
+                                    if rec.block_sha256
+                                        != bundle.block_for(target.runtime).sha256
                                         || rec.input_sha256 != bundle.input_sha256 =>
                                 {
                                     findings.push(
@@ -324,6 +348,54 @@ pub fn run_doctor(
         });
     }
 
+    // Check installed reference docs.
+    let mut doc_rows = Vec::new();
+    for doc in &bundle.docs {
+        let mut findings = Vec::new();
+        let rec = receipts.docs.get(&doc.id);
+        let health = match read_regular_optional(&doc.install_path, &env.data_dir) {
+            Err(err) => {
+                findings.push(err.to_string());
+                TargetHealth::Conflict
+            }
+            Ok(None) => {
+                findings.push("installed reference doc missing; run `kith install --apply`".into());
+                TargetHealth::Missing
+            }
+            Ok(Some(bytes)) => {
+                let on_disk_sha =
+                    sha256_hex(normalize_newlines(&String::from_utf8_lossy(&bytes)).as_bytes());
+                match rec {
+                    None => {
+                        findings.push("installed reference doc has no receipt".into());
+                        TargetHealth::Conflict
+                    }
+                    Some(r) if on_disk_sha != r.sha256 => {
+                        findings.push("installed reference doc was edited externally".into());
+                        TargetHealth::Tampered
+                    }
+                    Some(r) if r.sha256 != doc.sha256 => {
+                        findings.push(
+                            "source reference doc changed since last install; run `kith install --apply`"
+                                .into(),
+                        );
+                        TargetHealth::Outdated
+                    }
+                    Some(_) => TargetHealth::Ok,
+                }
+            }
+        };
+        if health != TargetHealth::Ok {
+            overall_ok = false;
+        }
+        doc_rows.push(ProfileDoctorRow {
+            id: doc.id.clone(),
+            path: doc.install_path.clone(),
+            health,
+            findings,
+        });
+    }
+
     // Check T3 integration state (Antigravity links + read-only Codex shadow checks).
     let mut t3_findings = Vec::new();
     let mut ag_total = 0usize;
@@ -395,6 +467,7 @@ pub fn run_doctor(
         block_sha256: bundle.block_sha256.clone(),
         targets: target_rows,
         profiles: profile_rows,
+        docs: doc_rows,
         t3_antigravity_homes_total: ag_total,
         t3_antigravity_homes_linked: ag_linked,
         t3_findings,

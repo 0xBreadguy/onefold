@@ -90,6 +90,10 @@ struct RenderArgs {
     #[arg(long = "overlay")]
     overlays: Vec<PathBuf>,
 
+    /// Render the exact block scoped for a single runtime (e.g. codex, claude, antigravity).
+    #[arg(long)]
+    runtime: Option<RuntimeKind>,
+
     /// Show layer provenance, hashes, and Antigravity byte budget instead of raw Markdown.
     #[arg(long)]
     explain: bool,
@@ -238,8 +242,18 @@ fn run(cli: Cli) -> kith::error::Result<ExitCode> {
         Commands::Render(args) => {
             let loaded = LoadedConfig::load(&env, &args.overlays)?;
             let bundle = render_bundle(&env, &loaded)?;
+            if let Some(rt) = args.runtime
+                && !loaded.manifest.runtimes.contains(&rt)
+            {
+                return Err(kith::error::KithError::Config(format!(
+                    "runtime '{rt}' is not enabled in {}",
+                    loaded.manifest_path.display()
+                )));
+            }
             if args.explain {
-                print!("{}", bundle.format_explain());
+                print!("{}", bundle.format_explain(args.runtime));
+            } else if let Some(rt) = args.runtime {
+                println!("{}", bundle.block_for(rt).content);
             } else {
                 println!("{}", bundle.managed_block);
             }

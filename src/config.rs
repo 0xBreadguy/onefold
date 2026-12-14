@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
@@ -188,6 +188,14 @@ fn default_max_bytes() -> usize {
     6 * 1024
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProfileConfig {
+    /// Optional runtime allowlist for this profile (defaults to all enabled runtimes).
+    #[serde(default)]
+    pub runtimes: Option<Vec<RuntimeKind>>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct KithManifest {
@@ -200,6 +208,8 @@ pub struct KithManifest {
     #[serde(default)]
     pub overlays: Vec<OverlaySpec>,
     #[serde(default)]
+    pub profiles: BTreeMap<String, ProfileConfig>,
+    #[serde(default)]
     pub check: CheckDefaults,
 }
 
@@ -210,6 +220,7 @@ impl Default for KithManifest {
             runtimes: default_runtimes(),
             t3: T3Config::default(),
             overlays: Vec::new(),
+            profiles: BTreeMap::new(),
             check: CheckDefaults::default(),
         }
     }
@@ -265,6 +276,17 @@ impl LoadedConfig {
 
         let mut manifest = manifest;
         manifest.runtimes = deduped;
+
+        for (profile_id, cfg) in &manifest.profiles {
+            validate_profile_id(profile_id)?;
+            if let Some(ref rts) = cfg.runtimes
+                && rts.is_empty()
+            {
+                return Err(KithError::Config(format!(
+                    "profiles.{profile_id}.runtimes must not be empty (omit it to include in all runtimes)"
+                )));
+            }
+        }
 
         let base_dir = env
             .config_dir

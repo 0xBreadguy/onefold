@@ -405,3 +405,95 @@ fn kith_check_preserves_exact_exit_codes_bounds_output_and_handles_timeouts() {
     assert_eq!(timed.status.code(), Some(124));
     assert!(stdout_str(&timed).contains("exit=124"));
 }
+
+#[test]
+fn per_runtime_profile_scoping_and_reference_docs_work_end_to_end() {
+    let tmp = TempDir::new().unwrap();
+    let home = tmp.path();
+
+    assert!(
+        run_kith(home, &["init", "--preset", "minimal"])
+            .status
+            .success()
+    );
+
+    // Add a Codex-only profile and a reference doc.
+    fs::write(
+        home.join(".config/kith/profiles/personal-assistant.md"),
+        "# Personal assistant\n\nDirect Codex-only assistant instructions.\n",
+    )
+    .unwrap();
+    fs::create_dir_all(home.join(".config/kith/docs")).unwrap();
+    fs::write(
+        home.join(".config/kith/docs/frontier-stack.md"),
+        "# Frontier stack\n\nField-tested stack recommendations.\n",
+    )
+    .unwrap();
+
+    // Scope `personal-assistant` strictly to `codex` in kith.toml.
+    let manifest_path = home.join(".config/kith/kith.toml");
+    let mut manifest = fs::read_to_string(&manifest_path).unwrap();
+    manifest.push_str("\n[profiles.personal-assistant]\nruntimes = [\"codex\"]\n");
+    fs::write(&manifest_path, &manifest).unwrap();
+
+    // `render --runtime codex` includes it; `render --runtime claude` omits it.
+    let render_codex = run_kith(home, &["render", "--runtime", "codex"]);
+    assert!(
+        render_codex.status.success(),
+        "stderr: {}",
+        stderr_str(&render_codex)
+    );
+    assert!(stdout_str(&render_codex).contains("personal-assistant"));
+
+    let render_claude = run_kith(home, &["render", "--runtime", "claude"]);
+    assert!(
+        render_claude.status.success(),
+        "stderr: {}",
+        stderr_str(&render_claude)
+    );
+    assert!(!stdout_str(&render_claude).contains("personal-assistant"));
+
+    // Install writes scoped blocks + installs `docs/frontier-stack.md`.
+    let applied = run_kith(home, &["install", "--apply"]);
+    assert!(applied.status.success(), "stderr: {}", stderr_str(&applied));
+
+    let codex_installed = fs::read_to_string(home.join(".codex/AGENTS.md")).unwrap();
+    let claude_installed = fs::read_to_string(home.join(".claude/CLAUDE.md")).unwrap();
+    assert!(codex_installed.contains("personal-assistant"));
+    assert!(!claude_installed.contains("personal-assistant"));
+    assert!(
+        home.join(".local/share/kith/docs/frontier-stack.md")
+            .is_file()
+    );
+
+    // Doctor passes with per-runtime block hashes and reference doc receipts.
+    let doc_ok = run_kith(home, &["doctor"]);
+    assert!(doc_ok.status.success(), "stdout: {}", stdout_str(&doc_ok));
+
+    // Tampering with an installed reference doc is caught by doctor.
+    fs::write(
+        home.join(".local/share/kith/docs/frontier-stack.md"),
+        "tampered doc",
+    )
+    .unwrap();
+    let doc_tampered = run_kith(home, &["doctor", "--json"]);
+    assert!(!doc_tampered.status.success());
+    let json: serde_json::Value = serde_json::from_slice(&doc_tampered.stdout).unwrap();
+    assert_eq!(json["docs"][0]["health"], "tampered");
+
+    // Uninstall with --force cleans up the doc cleanly.
+    let un = run_kith(home, &["uninstall", "--force", "--apply"]);
+    assert!(un.status.success(), "stderr: {}", stderr_str(&un));
+    assert!(
+        !home
+            .join(".local/share/kith/docs/frontier-stack.md")
+            .exists()
+    );
+
+    // Configuring `[profiles.nonexistent]` in kith.toml must fail closed.
+    manifest.push_str("\n[profiles.nonexistent]\nruntimes = [\"codex\"]\n");
+    fs::write(&manifest_path, &manifest).unwrap();
+    let bad = run_kith(home, &["render"]);
+    assert!(!bad.status.success());
+    assert!(stderr_str(&bad).contains("profiles/nonexistent.md"));
+}

@@ -37,6 +37,9 @@ pub struct ReceiptStore {
     /// Keyed by profile ID.
     #[serde(default)]
     pub profiles: BTreeMap<String, ProfileReceipt>,
+    /// Keyed by reference doc ID.
+    #[serde(default)]
+    pub docs: BTreeMap<String, ProfileReceipt>,
 }
 
 impl Default for ReceiptStore {
@@ -47,6 +50,7 @@ impl Default for ReceiptStore {
             block_sha256: String::new(),
             targets: BTreeMap::new(),
             profiles: BTreeMap::new(),
+            docs: BTreeMap::new(),
         }
     }
 }
