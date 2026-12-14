@@ -1,0 +1,16 @@
+# Build outputs
+/target/
+/zig-out/
+/.zig-cache/
+
+# OS & editor junk
+.DS_Store
+*.swp
+*.swo
+*~
+
+# Local state, secrets & scratch
+.env
+.env.*
+*.local
+/scratch/
