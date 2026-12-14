@@ -1,10 +1,8 @@
-```text
- _    _ _   _
-| | _(_) |_| |__
-| |/ / | __| '_ \
-|   <| | |_| | | |
-|_|\_\_|\__|_| |_|
-```
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/kith-lockup-dark.svg" />
+  <source media="(prefers-color-scheme: light)" srcset="assets/kith-lockup-light.svg" />
+  <img alt="kith" src="assets/kith-lockup-light.svg" width="176" height="64" />
+</picture>
 
 # kith
 
