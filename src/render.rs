@@ -1,6 +1,7 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
+use serde::Serialize;
 use sha2::{Digest, Sha256};
 
 use crate::config::{ANTIGRAVITY_RULE_BYTE_LIMIT, LoadedConfig, RuntimeKind, validate_module_id};
@@ -9,6 +10,7 @@ use crate::error::{KithError, Result};
 use crate::frontmatter::parse_module_markdown;
 use crate::fs_safe::read_regular_optional;
 use crate::markers::extract_block;
+use crate::targets::TargetPlan;
 
 pub const MARKER_BEGIN: &str = "<!-- kith:begin -->";
 pub const MARKER_END: &str = "<!-- kith:end -->";
@@ -81,6 +83,12 @@ pub struct RuntimeBudgetRow {
     pub block_sha256: String,
 }
 
+#[derive(Debug, Clone, Serialize)]
+pub struct LayerDigest {
+    pub label: String,
+    pub sha256: String,
+}
+
 #[derive(Debug, Clone)]
 pub struct RenderedBundle {
     pub core_fragments: Vec<CoreFragment>,
@@ -90,8 +98,15 @@ pub struct RenderedBundle {
     pub block_sha256: String,
     /// Per-runtime compiled blocks honoring each module's `runtimes:` allowlist.
     pub blocks_by_runtime: BTreeMap<RuntimeKind, RenderedBlock>,
+    /// Full local input hash (manifest + optional host.toml + all layers + modules/refs).
     pub input_sha256: String,
+    /// Cross-OS deterministic hash of the synced base layer only (kith.toml + base core/modules).
+    pub base_input_sha256: String,
+    /// Per-layer deterministic content hashes (label -> sha256) for cross-host auditing.
+    pub layers: Vec<LayerDigest>,
     pub layer_labels: Vec<String>,
+    pub host_config_path: Option<PathBuf>,
+    pub warnings: Vec<String>,
 }
 
 impl RenderedBundle {
@@ -134,11 +149,26 @@ impl RenderedBundle {
         rows
     }
 
-    pub fn format_explain(&self, env: &KithEnv, runtime_filter: Option<RuntimeKind>) -> String {
+    pub fn format_explain(
+        &self,
+        env: &KithEnv,
+        target_plan: &TargetPlan,
+        runtime_filter: Option<RuntimeKind>,
+    ) -> String {
         let mut out = String::new();
         out.push_str("kith context budget & provenance\n");
         out.push_str(&format!("  layers: {}\n", self.layer_labels.join(" -> ")));
+        if let Some(ref host_path) = self.host_config_path {
+            out.push_str(&format!("  host override: {}\n", host_path.display()));
+        }
+        out.push_str(&format!(
+            "  base_input_sha256: {}\n",
+            self.base_input_sha256
+        ));
         out.push_str(&format!("  input_sha256: {}\n", self.input_sha256));
+        for w in &self.warnings {
+            out.push_str(&format!("  warning: {w}\n"));
+        }
 
         out.push_str("\n  always-loaded core fragments:\n");
         if self.core_fragments.is_empty() {
@@ -190,7 +220,14 @@ impl RenderedBundle {
         }
 
         out.push_str("\n  per-runtime context budget:\n");
+        let active_runtimes: BTreeSet<RuntimeKind> =
+            target_plan.targets.iter().map(|t| t.runtime).collect();
         for row in self.budget_rows(env, runtime_filter) {
+            let skipped_tag = if active_runtimes.contains(&row.runtime) {
+                ""
+            } else {
+                " [skipped on this host]"
+            };
             let cap_str = match row.antigravity_headroom {
                 Some(rem) if rem >= 0 => format!(
                     " | Antigravity cap: {} / {} B ({rem} B remaining)",
@@ -203,13 +240,14 @@ impl RenderedBundle {
                 None => String::new(),
             };
             out.push_str(&format!(
-                "    - {:<12} core={} B + index={} B + unmanaged={} B => total={} B{}\n",
+                "    - {:<12} core={} B + index={} B + unmanaged={} B => total={} B{}{}\n",
                 row.runtime.as_str(),
                 row.core_bytes,
                 row.index_bytes,
                 row.existing_user_bytes,
                 row.total_projected_bytes,
-                cap_str
+                cap_str,
+                skipped_tag
             ));
             if !row.excluded_modules.is_empty() {
                 out.push_str(&format!(
@@ -237,33 +275,68 @@ pub fn render_bundle(env: &KithEnv, loaded: &LoadedConfig) -> Result<RenderedBun
     let mut core_fragments = Vec::new();
     let mut module_map: BTreeMap<String, ResolvedModule> = BTreeMap::new();
     let mut input_hasher = Sha256::new();
+    let mut warnings = loaded.warnings.clone();
 
     let manifest_bytes = std::fs::read(&loaded.manifest_path)
         .map_err(|e| KithError::io(&loaded.manifest_path, e))?;
+    let normalized_manifest = normalize_newlines_bytes(&manifest_bytes);
     input_hasher.update(b"manifest\0");
-    input_hasher.update(normalize_newlines_bytes(&manifest_bytes).as_bytes());
+    input_hasher.update(normalized_manifest.as_bytes());
     input_hasher.update(b"\0");
+
+    if let Some(ref host_raw) = loaded.host_config_raw {
+        input_hasher.update(b"host_config\0");
+        input_hasher.update(normalize_newlines_bytes(host_raw).as_bytes());
+        input_hasher.update(b"\0");
+    }
 
     let modules_install_root = env.modules_install_dir();
     let mut layer_labels = Vec::with_capacity(layers.len());
+    let mut layer_digests = Vec::with_capacity(layers.len());
 
-    for (label, root, allow_override) in &layers {
+    for (idx, (label, root, allow_override)) in layers.iter().enumerate() {
         layer_labels.push(label.clone());
         input_hasher.update(b"layer\0");
         input_hasher.update(label.as_bytes());
         input_hasher.update(b"\0");
 
+        let mut layer_hasher = Sha256::new();
+        if idx == 0 {
+            layer_hasher.update(b"manifest\0");
+            layer_hasher.update(normalized_manifest.as_bytes());
+            layer_hasher.update(b"\0");
+        }
+
         if let Some(frag) = read_optional_core(root, label)? {
             input_hasher.update(b"core\0");
             input_hasher.update(frag.content.as_bytes());
             input_hasher.update(b"\0");
+
+            layer_hasher.update(b"core\0");
+            layer_hasher.update(frag.content.as_bytes());
+            layer_hasher.update(b"\0");
+
             core_fragments.push(frag);
         }
 
-        let layer_modules = collect_layer_modules(root, label, &modules_install_root)?;
+        let layer_modules =
+            collect_layer_modules(root, label, &modules_install_root, &mut warnings)?;
         for module in layer_modules {
+            layer_hasher.update(b"module\0");
+            layer_hasher.update(module.id.as_bytes());
+            layer_hasher.update(b"\0");
+            layer_hasher.update(module.sha256.as_bytes());
+            layer_hasher.update(b"\0");
+            for r in &module.references {
+                layer_hasher.update(b"ref\0");
+                layer_hasher.update(r.rel_path.as_bytes());
+                layer_hasher.update(b"\0");
+                layer_hasher.update(r.sha256.as_bytes());
+                layer_hasher.update(b"\0");
+            }
+
             if let Some(existing) = module_map.get(&module.id)
-                && !allow_override
+                && !*allow_override
             {
                 return Err(KithError::Overlay(format!(
                     "duplicate module '{}' in layer '{}' ({}) conflicts with layer '{}' ({}); set `allow_override = true` on this overlay to replace the whole module intentionally",
@@ -277,6 +350,11 @@ pub fn render_bundle(env: &KithEnv, loaded: &LoadedConfig) -> Result<RenderedBun
             // Whole-module replacement: replacing by id swaps both `module.md` and `references/`.
             module_map.insert(module.id.clone(), module);
         }
+
+        layer_digests.push(LayerDigest {
+            label: label.clone(),
+            sha256: format!("{:x}", layer_hasher.finalize()),
+        });
     }
 
     if core_fragments.is_empty() && module_map.is_empty() {
@@ -305,8 +383,14 @@ pub fn render_bundle(env: &KithEnv, loaded: &LoadedConfig) -> Result<RenderedBun
     let all_refs: Vec<&ResolvedModule> = modules.iter().collect();
     let default_compiled = compile_block(&core_fragments, &all_refs, &[]);
 
+    let mut render_runtimes: BTreeSet<RuntimeKind> =
+        loaded.manifest.runtimes.iter().copied().collect();
+    if let Some(ref host_rts) = loaded.host_runtimes_override {
+        render_runtimes.extend(host_rts.iter().copied());
+    }
+
     let mut blocks_by_runtime = BTreeMap::new();
-    for &rt in &loaded.manifest.runtimes {
+    for rt in render_runtimes {
         let included: Vec<&ResolvedModule> = modules.iter().filter(|m| m.applies_to(rt)).collect();
         let excluded: Vec<String> = modules
             .iter()
@@ -317,6 +401,10 @@ pub fn render_bundle(env: &KithEnv, loaded: &LoadedConfig) -> Result<RenderedBun
     }
 
     let input_sha256 = format!("{:x}", input_hasher.finalize());
+    let base_input_sha256 = layer_digests
+        .first()
+        .map(|l| l.sha256.clone())
+        .unwrap_or_default();
 
     Ok(RenderedBundle {
         core_fragments,
@@ -325,7 +413,11 @@ pub fn render_bundle(env: &KithEnv, loaded: &LoadedConfig) -> Result<RenderedBun
         block_sha256: default_compiled.sha256,
         blocks_by_runtime,
         input_sha256,
+        base_input_sha256,
+        layers: layer_digests,
         layer_labels,
+        host_config_path: loaded.host_config_path.clone(),
+        warnings,
     })
 }
 
@@ -406,6 +498,7 @@ fn read_optional_core(root: &Path, layer_label: &str) -> Result<Option<CoreFragm
     }
     let raw = std::fs::read_to_string(&path).map_err(|e| KithError::io(&path, e))?;
     let content = normalize_markdown(&raw);
+    assert_no_conflict_markers(&content, &path)?;
     if content.contains(MARKER_BEGIN) || content.contains(MARKER_END) {
         return Err(KithError::Config(format!(
             "source file {} must not contain kith markers ({MARKER_BEGIN} / {MARKER_END})",
@@ -423,6 +516,7 @@ fn collect_layer_modules(
     root: &Path,
     layer_label: &str,
     modules_install_root: &Path,
+    warnings: &mut Vec<String>,
 ) -> Result<Vec<ResolvedModule>> {
     let dir = root.join("modules");
     if !dir.exists() {
@@ -467,7 +561,9 @@ fn collect_layer_modules(
 
             let raw = std::fs::read_to_string(&path).map_err(|e| KithError::io(&path, e))?;
             let normalized = normalize_markdown(&raw);
+            assert_no_conflict_markers(&normalized, &path)?;
             let parsed = parse_module_markdown(&normalized, &path)?;
+            warnings.extend(parsed.warnings);
             let install_path = modules_install_root.join(format!("{stem}.md"));
             let sha256 = sha256_hex(normalized.as_bytes());
 
@@ -512,7 +608,9 @@ fn collect_layer_modules(
             let raw = std::fs::read_to_string(&module_file)
                 .map_err(|e| KithError::io(&module_file, e))?;
             let normalized = normalize_markdown(&raw);
+            assert_no_conflict_markers(&normalized, &module_file)?;
             let parsed = parse_module_markdown(&normalized, &module_file)?;
+            warnings.extend(parsed.warnings);
             let module_install_dir = modules_install_root.join(id);
             let install_path = module_install_dir.join("module.md");
             let sha256 = sha256_hex(normalized.as_bytes());
@@ -592,7 +690,9 @@ fn collect_references(
 
             let (canonical_bytes, is_binary) = match std::str::from_utf8(&raw_bytes) {
                 Ok(text) if !raw_bytes.contains(&0) => {
-                    (normalize_newlines(text).into_bytes(), false)
+                    let norm = normalize_newlines(text);
+                    assert_no_conflict_markers(&norm, &path)?;
+                    (norm.into_bytes(), false)
                 }
                 _ => (raw_bytes, true),
             };
@@ -673,4 +773,23 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
     let mut hasher = Sha256::new();
     hasher.update(bytes);
     format!("{:x}", hasher.finalize())
+}
+
+/// Refuse literal Git merge-conflict markers in source files so a broken merge
+/// never compiles conflict text into every runtime instruction file.
+fn assert_no_conflict_markers(text: &str, path: &Path) -> Result<()> {
+    for (idx, line) in text.lines().enumerate() {
+        if line == "<<<<<<<"
+            || line.starts_with("<<<<<<< ")
+            || line == ">>>>>>>"
+            || line.starts_with(">>>>>>> ")
+        {
+            return Err(KithError::Config(format!(
+                "source file {}:{} contains an unresolved Git merge-conflict marker; resolve conflicts before running kith",
+                path.display(),
+                idx + 1
+            )));
+        }
+    }
+    Ok(())
 }

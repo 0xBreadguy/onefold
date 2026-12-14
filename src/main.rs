@@ -6,7 +6,7 @@ use std::process::ExitCode;
 use clap::{Args, Parser, Subcommand};
 
 use kith::config::{LoadedConfig, RuntimeKind};
-use kith::doctor::run_doctor;
+use kith::doctor::{DoctorErrorReport, run_doctor};
 use kith::env::KithEnv;
 use kith::init::run_init;
 use kith::install::{apply_install, plan_install, uninstall};
@@ -128,6 +128,10 @@ struct InstallArgs {
     #[arg(long)]
     adopt: bool,
 
+    /// Non-interactive automation mode (requires --apply; refuses --adopt and any target/asset retirements).
+    #[arg(long)]
+    unattended: bool,
+
     /// Additional content-only overlay directory (may be passed multiple times).
     #[arg(long = "overlay")]
     overlays: Vec<PathBuf>,
@@ -209,8 +213,9 @@ fn run(cli: Cli) -> kith::error::Result<ExitCode> {
         Commands::Render(args) => {
             let loaded = LoadedConfig::load(&env, &args.overlays)?;
             let bundle = render_bundle(&env, &loaded)?;
+            let target_plan = resolve_targets(&env, &loaded);
             if let Some(rt) = args.runtime
-                && !loaded.manifest.runtimes.contains(&rt)
+                && !bundle.blocks_by_runtime.contains_key(&rt)
             {
                 return Err(kith::error::KithError::Config(format!(
                     "runtime '{rt}' is not enabled in {}",
@@ -218,7 +223,10 @@ fn run(cli: Cli) -> kith::error::Result<ExitCode> {
                 )));
             }
             if args.explain {
-                print!("{}", bundle.format_explain(&env, args.runtime));
+                print!(
+                    "{}",
+                    bundle.format_explain(&env, &target_plan, args.runtime)
+                );
             } else if let Some(rt) = args.runtime {
                 println!("{}", bundle.block_for(rt).content);
             } else {
@@ -230,7 +238,7 @@ fn run(cli: Cli) -> kith::error::Result<ExitCode> {
             let loaded = LoadedConfig::load(&env, &args.overlays)?;
             let bundle = render_bundle(&env, &loaded)?;
             if let Some(rt) = args.runtime
-                && !loaded.manifest.runtimes.contains(&rt)
+                && !bundle.blocks_by_runtime.contains_key(&rt)
             {
                 return Err(kith::error::KithError::Config(format!(
                     "runtime '{rt}' is not enabled in {}",
@@ -257,13 +265,28 @@ fn run(cli: Cli) -> kith::error::Result<ExitCode> {
             Ok(ExitCode::SUCCESS)
         }
         Commands::Install(args) => {
+            if args.unattended && !args.apply {
+                return Err(kith::error::KithError::Config(
+                    "--unattended requires --apply".into(),
+                ));
+            }
             let loaded = LoadedConfig::load(&env, &args.overlays)?;
             let bundle = render_bundle(&env, &loaded)?;
             let target_plan = resolve_targets(&env, &loaded);
-            let plan = plan_install(&env, &loaded, &bundle, &target_plan, args.adopt)?;
+            let plan = plan_install(
+                &env,
+                &loaded,
+                &bundle,
+                &target_plan,
+                args.adopt,
+                args.unattended,
+            )?;
             if args.apply {
                 let applied = apply_install(&env, &loaded, plan)?;
                 print!("{}", applied.format_preview(true));
+                if applied.has_bridge_failures() {
+                    return Ok(ExitCode::from(1));
+                }
             } else {
                 print!("{}", plan.format_preview(false));
             }
@@ -289,23 +312,44 @@ fn run(cli: Cli) -> kith::error::Result<ExitCode> {
             Ok(ExitCode::SUCCESS)
         }
         Commands::Doctor(args) => {
-            let loaded = LoadedConfig::load(&env, &args.overlays)?;
-            let bundle = render_bundle(&env, &loaded)?;
-            let target_plan = resolve_targets(&env, &loaded);
-            let report = run_doctor(&env, &loaded, &bundle, &target_plan, args.probe)?;
-            if args.json {
-                println!(
-                    "{}",
-                    serde_json::to_string_pretty(&report).expect("doctor report serializes")
-                );
-            } else {
-                print!("{}", report.format_human());
+            let eval = (|| -> kith::error::Result<kith::doctor::DoctorReport> {
+                let loaded = LoadedConfig::load(&env, &args.overlays)?;
+                let bundle = render_bundle(&env, &loaded)?;
+                let target_plan = resolve_targets(&env, &loaded);
+                run_doctor(&env, &loaded, &bundle, &target_plan, args.probe)
+            })();
+
+            match eval {
+                Ok(report) => {
+                    if args.json {
+                        println!(
+                            "{}",
+                            serde_json::to_string_pretty(&report)
+                                .expect("doctor report serializes")
+                        );
+                    } else {
+                        print!("{}", report.format_human());
+                    }
+                    Ok(if report.ok {
+                        ExitCode::SUCCESS
+                    } else {
+                        ExitCode::from(1)
+                    })
+                }
+                Err(err) => {
+                    if args.json {
+                        let envelope = DoctorErrorReport::from_error(&err);
+                        println!(
+                            "{}",
+                            serde_json::to_string_pretty(&envelope)
+                                .expect("doctor error envelope serializes")
+                        );
+                    } else {
+                        eprintln!("kith: {err}");
+                    }
+                    Ok(ExitCode::from(2))
+                }
             }
-            Ok(if report.ok {
-                ExitCode::SUCCESS
-            } else {
-                ExitCode::from(1)
-            })
         }
         Commands::T3(args) => match args.command {
             T3Commands::LinkAntigravity { apply } => {

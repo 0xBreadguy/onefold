@@ -152,6 +152,52 @@ fn default_runtimes() -> Vec<RuntimeKind> {
     RuntimeKind::ALL.to_vec()
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HostT3Overrides {
+    #[serde(default)]
+    pub discover: Option<bool>,
+    #[serde(default)]
+    pub link_antigravity: Option<bool>,
+    #[serde(default)]
+    pub state_dir: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawHostConfig {
+    #[serde(default = "default_schema")]
+    schema: u32,
+    #[serde(default)]
+    runtimes: Option<Vec<String>>,
+    #[serde(default)]
+    skip_runtimes: Option<Vec<String>>,
+    #[serde(default)]
+    overlays: Vec<OverlaySpec>,
+    #[serde(default)]
+    t3: HostT3Overrides,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawKithManifest {
+    #[serde(default = "default_schema")]
+    schema: u32,
+    #[serde(default = "default_runtime_strings")]
+    runtimes: Vec<String>,
+    #[serde(default)]
+    t3: T3Config,
+    #[serde(default)]
+    overlays: Vec<OverlaySpec>,
+}
+
+fn default_runtime_strings() -> Vec<String> {
+    RuntimeKind::ALL
+        .iter()
+        .map(|r| r.as_str().to_string())
+        .collect()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct KithManifest {
@@ -182,7 +228,20 @@ pub struct LoadedConfig {
     pub manifest_path: PathBuf,
     pub base_dir: PathBuf,
     pub overlays: Vec<ResolvedOverlay>,
+    /// Number of leading entries in `overlays` declared by the shared `kith.toml`.
+    pub shared_overlay_count: usize,
     pub effective_t3_state_dir: PathBuf,
+    /// Present when `<data_dir>/host.toml` exists on this machine.
+    pub host_config_path: Option<PathBuf>,
+    pub host_config_raw: Option<Vec<u8>>,
+    /// Explicit host runtime list from `host.toml` (bypasses presence gating).
+    pub host_runtimes_override: Option<Vec<RuntimeKind>>,
+    /// Deny-list of runtimes from `host.toml` (applied alongside presence gating).
+    pub host_skip_runtimes: Vec<RuntimeKind>,
+    /// True when `host.toml` explicitly set `[t3] link_antigravity = false`.
+    pub host_disabled_antigravity_link: bool,
+    /// Non-fatal forward-compat warnings (e.g., unknown runtime names skipped).
+    pub warnings: Vec<String>,
 }
 
 impl LoadedConfig {
@@ -196,63 +255,135 @@ impl LoadedConfig {
         }
         let raw = std::fs::read_to_string(&manifest_path)
             .map_err(|e| KithError::io(&manifest_path, e))?;
-        let manifest: KithManifest = toml::from_str(&raw).map_err(|e| KithError::Toml {
-            path: manifest_path.clone(),
-            source: Box::new(e),
-        })?;
 
-        if manifest.schema != CURRENT_MANIFEST_SCHEMA {
+        check_manifest_schema_first(&raw, &manifest_path, "manifest")?;
+
+        let raw_manifest: RawKithManifest = parse_strict_toml(&raw, &manifest_path)?;
+        if raw_manifest.schema == 0 || raw_manifest.schema > CURRENT_MANIFEST_SCHEMA {
             return Err(KithError::Config(format!(
-                "unsupported manifest schema {} in {} (expected {})",
-                manifest.schema,
+                "manifest schema {} in {} is not supported by this kith binary (v{}, max schema {}); upgrade kith on this machine",
+                raw_manifest.schema,
                 manifest_path.display(),
+                env!("CARGO_PKG_VERSION"),
                 CURRENT_MANIFEST_SCHEMA
             )));
         }
 
-        let mut seen_runtimes = BTreeSet::new();
-        let mut deduped = Vec::new();
-        for rt in &manifest.runtimes {
-            if seen_runtimes.insert(*rt) {
-                deduped.push(*rt);
-            }
-        }
+        let mut warnings = Vec::new();
+        let deduped = parse_lenient_runtimes(&raw_manifest.runtimes, &manifest_path, &mut warnings);
         if deduped.is_empty() {
-            return Err(KithError::Config(
-                "manifest must enable at least one runtime in `runtimes`".into(),
-            ));
+            let hint = if raw_manifest.runtimes.is_empty() {
+                "manifest must enable at least one runtime in `runtimes`".to_string()
+            } else {
+                format!(
+                    "none of the runtimes in {} are recognized by kith v{} — upgrade kith on this machine",
+                    manifest_path.display(),
+                    env!("CARGO_PKG_VERSION")
+                )
+            };
+            return Err(KithError::Config(hint));
         }
 
-        let mut manifest = manifest;
-        manifest.runtimes = deduped;
+        let mut manifest = KithManifest {
+            schema: raw_manifest.schema,
+            runtimes: deduped,
+            t3: raw_manifest.t3,
+            overlays: raw_manifest.overlays,
+        };
 
         let base_dir = env
             .config_dir
             .canonicalize()
             .map_err(|e| KithError::io(&env.config_dir, e))?;
 
+        let mut host_config_path = None;
+        let mut host_config_raw = None;
+        let mut host_runtimes_override = None;
+        let mut host_skip_runtimes = Vec::new();
+        let mut host_disabled_antigravity_link = false;
+        let mut host_overlay_specs = Vec::new();
+
+        let candidate_host_path = env.host_config_path();
+        if candidate_host_path.exists() {
+            let host_bytes = std::fs::read(&candidate_host_path)
+                .map_err(|e| KithError::io(&candidate_host_path, e))?;
+            let host_text = String::from_utf8(host_bytes.clone()).map_err(|_| {
+                KithError::Config(format!(
+                    "host config is not valid UTF-8: {}",
+                    candidate_host_path.display()
+                ))
+            })?;
+            check_manifest_schema_first(&host_text, &candidate_host_path, "host config")?;
+            let host: RawHostConfig = parse_strict_toml(&host_text, &candidate_host_path)?;
+            if host.schema == 0 || host.schema > CURRENT_MANIFEST_SCHEMA {
+                return Err(KithError::Config(format!(
+                    "host config schema {} in {} is not supported by this kith binary (v{}, max schema {}); upgrade kith on this machine",
+                    host.schema,
+                    candidate_host_path.display(),
+                    env!("CARGO_PKG_VERSION"),
+                    CURRENT_MANIFEST_SCHEMA
+                )));
+            }
+            if host.runtimes.is_some() && host.skip_runtimes.is_some() {
+                return Err(KithError::Config(format!(
+                    "host config {} cannot set both `runtimes` and `skip_runtimes`",
+                    candidate_host_path.display()
+                )));
+            }
+            if let Some(ref rt_list) = host.runtimes {
+                let parsed = parse_lenient_runtimes(rt_list, &candidate_host_path, &mut warnings);
+                if parsed.is_empty() {
+                    return Err(KithError::Config(format!(
+                        "host config {} must enable at least one known runtime in `runtimes`",
+                        candidate_host_path.display()
+                    )));
+                }
+                host_runtimes_override = Some(parsed);
+            }
+            if let Some(ref skip_list) = host.skip_runtimes {
+                host_skip_runtimes =
+                    parse_lenient_runtimes(skip_list, &candidate_host_path, &mut warnings);
+            }
+            if let Some(discover) = host.t3.discover {
+                manifest.t3.discover = discover;
+            }
+            if let Some(link_ag) = host.t3.link_antigravity {
+                manifest.t3.link_antigravity = link_ag;
+                if !link_ag {
+                    host_disabled_antigravity_link = true;
+                }
+            }
+            if let Some(ref state_dir) = host.t3.state_dir {
+                manifest.t3.state_dir = Some(state_dir.clone());
+            }
+            host_overlay_specs = host.overlays;
+            host_config_path = Some(candidate_host_path);
+            host_config_raw = Some(host_bytes);
+        }
+
         let mut overlays = Vec::new();
         let mut seen_overlay_paths = BTreeSet::new();
         seen_overlay_paths.insert(base_dir.clone());
 
         for spec in &manifest.overlays {
-            let (raw_path, allow_override) = match spec {
-                OverlaySpec::Path(p) => (p.as_str(), false),
-                OverlaySpec::Detailed(t) => (t.path.as_str(), t.allow_override),
-            };
-            let resolved = resolve_overlay_path(raw_path, &base_dir, &env.home_dir)?;
-            validate_overlay_dir(&resolved)?;
-            if !seen_overlay_paths.insert(resolved.clone()) {
-                return Err(KithError::Overlay(format!(
-                    "duplicate or self-referential overlay directory: {}",
-                    resolved.display()
-                )));
-            }
-            overlays.push(ResolvedOverlay {
-                label: raw_path.to_string(),
-                path: resolved,
-                allow_override,
-            });
+            append_overlay_spec(
+                spec,
+                &base_dir,
+                &env.home_dir,
+                &mut seen_overlay_paths,
+                &mut overlays,
+            )?;
+        }
+        let shared_overlay_count = overlays.len();
+
+        for spec in &host_overlay_specs {
+            append_overlay_spec(
+                spec,
+                &base_dir,
+                &env.home_dir,
+                &mut seen_overlay_paths,
+                &mut overlays,
+            )?;
         }
 
         for cli_path in cli_overlays {
@@ -294,9 +425,116 @@ impl LoadedConfig {
             manifest_path,
             base_dir,
             overlays,
+            shared_overlay_count,
             effective_t3_state_dir,
+            host_config_path,
+            host_config_raw,
+            host_runtimes_override,
+            host_skip_runtimes,
+            host_disabled_antigravity_link,
+            warnings,
         })
     }
+}
+
+fn check_manifest_schema_first(raw: &str, path: &Path, label: &str) -> Result<()> {
+    let val: toml::Value = toml::from_str(raw).map_err(|e| KithError::Toml {
+        path: path.to_path_buf(),
+        source: Box::new(e),
+    })?;
+    if let Some(schema_val) = val.get("schema") {
+        let Some(schema_num) = schema_val.as_integer() else {
+            return Err(KithError::Config(format!(
+                "invalid non-integer `schema` in {}",
+                path.display()
+            )));
+        };
+        if schema_num <= 0 {
+            return Err(KithError::Config(format!(
+                "invalid {label} schema {schema_num} in {} (expected 1..={CURRENT_MANIFEST_SCHEMA})",
+                path.display()
+            )));
+        }
+        if schema_num > CURRENT_MANIFEST_SCHEMA as i64 {
+            return Err(KithError::Config(format!(
+                "{label} schema {schema_num} in {} is newer than this kith binary (v{}, max schema {CURRENT_MANIFEST_SCHEMA}); upgrade kith on this machine",
+                path.display(),
+                env!("CARGO_PKG_VERSION")
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn parse_strict_toml<T: for<'de> Deserialize<'de>>(raw: &str, path: &Path) -> Result<T> {
+    toml::from_str(raw).map_err(|e| {
+        let msg = e.to_string();
+        if msg.contains("unknown field") {
+            KithError::Config(format!(
+                "failed to parse {} ({msg}; this config may require a newer kith — installed v{})",
+                path.display(),
+                env!("CARGO_PKG_VERSION")
+            ))
+        } else {
+            KithError::Toml {
+                path: path.to_path_buf(),
+                source: Box::new(e),
+            }
+        }
+    })
+}
+
+fn parse_lenient_runtimes(
+    raw_list: &[String],
+    path: &Path,
+    warnings: &mut Vec<String>,
+) -> Vec<RuntimeKind> {
+    let mut seen = BTreeSet::new();
+    let mut out = Vec::new();
+    for raw in raw_list {
+        match RuntimeKind::from_str(raw) {
+            Ok(rt) => {
+                if seen.insert(rt) {
+                    out.push(rt);
+                }
+            }
+            Err(_) => {
+                warnings.push(format!(
+                    "ignoring unknown runtime '{}' in {} (upgrade kith if this is a newer runtime)",
+                    raw.trim(),
+                    path.display()
+                ));
+            }
+        }
+    }
+    out
+}
+
+fn append_overlay_spec(
+    spec: &OverlaySpec,
+    base_dir: &Path,
+    home_dir: &Path,
+    seen_overlay_paths: &mut BTreeSet<PathBuf>,
+    overlays: &mut Vec<ResolvedOverlay>,
+) -> Result<()> {
+    let (raw_path, allow_override) = match spec {
+        OverlaySpec::Path(p) => (p.as_str(), false),
+        OverlaySpec::Detailed(t) => (t.path.as_str(), t.allow_override),
+    };
+    let resolved = resolve_overlay_path(raw_path, base_dir, home_dir)?;
+    validate_overlay_dir(&resolved)?;
+    if !seen_overlay_paths.insert(resolved.clone()) {
+        return Err(KithError::Overlay(format!(
+            "duplicate or self-referential overlay directory: {}",
+            resolved.display()
+        )));
+    }
+    overlays.push(ResolvedOverlay {
+        label: raw_path.to_string(),
+        path: resolved,
+        allow_override,
+    });
+    Ok(())
 }
 
 fn resolve_overlay_path(raw: &str, base_dir: &Path, home_dir: &Path) -> Result<PathBuf> {
@@ -318,7 +556,8 @@ fn resolve_overlay_path(raw: &str, base_dir: &Path, home_dir: &Path) -> Result<P
 }
 
 /// Overlays supply content only (`core.md`, `modules/`) and may never carry a
-/// nested `kith.toml` to chain overlays or redirect install destinations.
+/// nested manifest (`kith.toml`, `host.toml`, `kith.local.toml`) to chain overlays
+/// or redirect install destinations.
 fn validate_overlay_dir(dir: &Path) -> Result<()> {
     if !dir.is_dir() {
         return Err(KithError::Overlay(format!(
@@ -326,12 +565,14 @@ fn validate_overlay_dir(dir: &Path) -> Result<()> {
             dir.display()
         )));
     }
-    let nested_manifest = dir.join("kith.toml");
-    if nested_manifest.exists() {
-        return Err(KithError::Overlay(format!(
-            "overlay '{}' contains kith.toml; overlays are content-only and cannot chain manifests or redirect destinations",
-            dir.display()
-        )));
+    for forbidden in ["kith.toml", "host.toml", "kith.local.toml"] {
+        let nested_manifest = dir.join(forbidden);
+        if nested_manifest.exists() {
+            return Err(KithError::Overlay(format!(
+                "overlay '{}' contains {forbidden}; overlays are content-only and cannot chain manifests or redirect destinations",
+                dir.display()
+            )));
+        }
     }
     Ok(())
 }

@@ -59,4 +59,19 @@ impl KithError {
             source,
         }
     }
+
+    pub fn kind_slug(&self) -> &'static str {
+        match self {
+            Self::Config(_) => "config",
+            Self::Overlay(_) => "overlay",
+            Self::UnsafePath(_) => "unsafe_path",
+            Self::MarkerConflict { .. } => "marker_conflict",
+            Self::OwnershipConflict { .. } => "ownership_conflict",
+            Self::AntigravityCapExceeded { .. } => "antigravity_cap_exceeded",
+            Self::LockHeld(_) => "lock_held",
+            Self::Io { .. } => "io",
+            Self::Toml { .. } => "toml",
+            Self::Json { .. } => "json",
+        }
+    }
 }

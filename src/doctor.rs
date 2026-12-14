@@ -1,17 +1,20 @@
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 
 use crate::config::{ANTIGRAVITY_RULE_BYTE_LIMIT, LoadedConfig, RuntimeKind};
 use crate::env::KithEnv;
-use crate::error::Result;
-use crate::fs_safe::read_regular_optional;
-use crate::install::hash_asset_bytes;
+use crate::error::{KithError, Result};
+use crate::fs_safe::{read_regular_optional, with_reader_lock};
+use crate::install::{hash_asset_bytes, path_within_root};
 use crate::markers::extract_block;
 use crate::receipts::ReceiptStore;
-use crate::render::{RenderedBundle, sha256_hex};
+use crate::render::{LayerDigest, RenderedBundle, sha256_hex};
 use crate::t3::{AntigravityBridgeState, CodexShadowState};
-use crate::targets::{CustomHomeWarning, TargetPlan};
+use crate::targets::{CustomHomeWarning, SkippedRuntime, TargetPlan};
+
+pub const CURRENT_DOCTOR_REPORT_SCHEMA: u32 = 1;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -21,6 +24,55 @@ pub enum TargetHealth {
     Tampered,
     Missing,
     Conflict,
+    Orphaned,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NextAction {
+    None,
+    Install,
+    Review,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct RetiredTargetRow {
+    pub runtime: RuntimeKind,
+    pub path: PathBuf,
+    pub health: TargetHealth,
+    pub findings: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct DoctorErrorDetail {
+    pub kind: String,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct DoctorErrorReport {
+    pub report_schema: u32,
+    pub kith_version: String,
+    pub os: String,
+    pub ok: bool,
+    pub next_action: NextAction,
+    pub error: DoctorErrorDetail,
+}
+
+impl DoctorErrorReport {
+    pub fn from_error(err: &KithError) -> Self {
+        Self {
+            report_schema: CURRENT_DOCTOR_REPORT_SCHEMA,
+            kith_version: env!("CARGO_PKG_VERSION").to_string(),
+            os: std::env::consts::OS.to_string(),
+            ok: false,
+            next_action: NextAction::Review,
+            error: DoctorErrorDetail {
+                kind: err.kind_slug().to_string(),
+                message: err.to_string(),
+            },
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -45,32 +97,60 @@ pub struct AssetDoctorRow {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct DoctorReport {
+    pub report_schema: u32,
+    pub kith_version: String,
+    pub os: String,
     pub ok: bool,
+    pub next_action: NextAction,
+    pub base_input_sha256: String,
     pub input_sha256: String,
     pub block_sha256: String,
+    pub layers: Vec<LayerDigest>,
+    pub local_override_active: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub host_config_path: Option<PathBuf>,
     pub targets: Vec<TargetDoctorRow>,
+    pub skipped_runtimes: Vec<SkippedRuntime>,
+    pub retired_targets: Vec<RetiredTargetRow>,
     pub assets: Vec<AssetDoctorRow>,
     pub t3_antigravity_homes_total: usize,
     pub t3_antigravity_homes_linked: usize,
     pub t3_findings: Vec<String>,
     pub custom_home_warnings: Vec<CustomHomeWarning>,
+    pub warnings: Vec<String>,
 }
 
 impl DoctorReport {
     pub fn format_human(&self) -> String {
         let mut out = String::new();
         out.push_str(&format!(
-            "kith doctor: {}\n",
+            "kith doctor: {} (v{}, {}, next_action: {})\n",
             if self.ok {
                 "OK"
             } else {
                 "DRIFT / FINDINGS DETECTED"
-            }
+            },
+            self.kith_version,
+            self.os,
+            next_action_label(&self.next_action)
+        ));
+        out.push_str(&format!(
+            "  base input_sha256: {}\n",
+            self.base_input_sha256
         ));
         out.push_str(&format!("  source input_sha256: {}\n", self.input_sha256));
         out.push_str(&format!("  default block_sha256: {}\n", self.block_sha256));
+        if let Some(ref host_path) = self.host_config_path {
+            out.push_str(&format!("  host override: {}\n", host_path.display()));
+        }
+        for w in &self.warnings {
+            out.push_str(&format!("  warning: {w}\n"));
+        }
 
         out.push_str("\n  runtimes:\n");
+        if self.targets.is_empty() {
+            out.push_str("    (none active on this host)\n");
+        }
         for row in &self.targets {
             let status = health_label(&row.health);
             let bytes = row
@@ -92,6 +172,33 @@ impl DoctorReport {
             ));
             for finding in &row.findings {
                 out.push_str(&format!("        ! {finding}\n"));
+            }
+        }
+
+        if !self.skipped_runtimes.is_empty() {
+            out.push_str("\n  skipped runtimes (not present or excluded on this host):\n");
+            for s in &self.skipped_runtimes {
+                out.push_str(&format!(
+                    "    - {:<12} skipped   {} ({})\n",
+                    s.runtime.as_str(),
+                    s.config_home.display(),
+                    s.reason
+                ));
+            }
+        }
+
+        if !self.retired_targets.is_empty() {
+            out.push_str("\n  retired runtime targets (orphaned receipts):\n");
+            for r in &self.retired_targets {
+                out.push_str(&format!(
+                    "    - {:<12} {:<9} {}\n",
+                    r.runtime.as_str(),
+                    health_label(&r.health),
+                    r.path.display()
+                ));
+                for finding in &r.findings {
+                    out.push_str(&format!("        ! {finding}\n"));
+                }
             }
         }
 
@@ -148,6 +255,15 @@ fn health_label(h: &TargetHealth) -> &'static str {
         TargetHealth::Tampered => "tampered",
         TargetHealth::Missing => "missing",
         TargetHealth::Conflict => "conflict",
+        TargetHealth::Orphaned => "orphaned",
+    }
+}
+
+fn next_action_label(a: &NextAction) -> &'static str {
+    match a {
+        NextAction::None => "none",
+        NextAction::Install => "install",
+        NextAction::Review => "review",
     }
 }
 
@@ -158,19 +274,35 @@ pub fn run_doctor(
     target_plan: &TargetPlan,
     probe: bool,
 ) -> Result<DoctorReport> {
+    with_reader_lock(&env.lock_path(), &env.data_dir, || {
+        run_doctor_unlocked(env, loaded, bundle, target_plan, probe)
+    })
+}
+
+fn run_doctor_unlocked(
+    env: &KithEnv,
+    loaded: &LoadedConfig,
+    bundle: &RenderedBundle,
+    target_plan: &TargetPlan,
+    probe: bool,
+) -> Result<DoctorReport> {
     let receipts = ReceiptStore::load(&env.receipts_path())?;
     let mut target_rows = Vec::new();
+    let mut active_target_keys = BTreeSet::new();
     let mut overall_ok = true;
+    let mut needs_review = false;
 
     for target in &target_plan.targets {
         let mut findings = Vec::new();
         let mut total_bytes = None;
         let key = ReceiptStore::target_key(&target.instruction_path);
+        active_target_keys.insert(key.clone());
         let receipt = receipts.targets.get(&key);
 
         let health = match read_regular_optional(&target.instruction_path, &env.home_dir) {
             Err(err) => {
                 findings.push(err.to_string());
+                needs_review = true;
                 TargetHealth::Conflict
             }
             Ok(None) => {
@@ -186,16 +318,19 @@ pub fn run_doctor(
                         "Antigravity truncates rule files above {ANTIGRAVITY_RULE_BYTE_LIMIT} bytes (currently {} bytes)",
                         bytes.len()
                     ));
+                    needs_review = true;
                 }
 
                 match String::from_utf8(bytes) {
                     Err(_) => {
                         findings.push("instruction file is not valid UTF-8".into());
+                        needs_review = true;
                         TargetHealth::Conflict
                     }
                     Ok(text) => match extract_block(&text, &target.instruction_path) {
                         Err(err) => {
                             findings.push(err.to_string());
+                            needs_review = true;
                             TargetHealth::Conflict
                         }
                         Ok(None) => {
@@ -211,12 +346,14 @@ pub fn run_doctor(
                                     findings.push(
                                         "managed block exists on disk with no kith receipt; run `kith install --adopt --apply` if intentional".into(),
                                     );
+                                    needs_review = true;
                                     TargetHealth::Conflict
                                 }
                                 Some(rec) if on_disk_sha != rec.block_sha256 => {
                                     findings.push(
                                         "managed block was modified externally since last install (tampered)".into(),
                                     );
+                                    needs_review = true;
                                     TargetHealth::Tampered
                                 }
                                 Some(rec)
@@ -247,6 +384,7 @@ pub fn run_doctor(
                     "global override {} shadows AGENTS.md",
                     override_path.display()
                 ));
+                needs_review = true;
             }
         }
 
@@ -257,6 +395,7 @@ pub fn run_doctor(
                     "runtime executable '{}' not found on PATH",
                     target.runtime.probe_binary()
                 ));
+                needs_review = true;
             }
             Some(found)
         } else {
@@ -277,9 +416,90 @@ pub fn run_doctor(
         });
     }
 
+    // Detect retired runtime targets still present in receipts.
+    let mut retired_targets = Vec::new();
+    for (key, rec) in &receipts.targets {
+        if active_target_keys.contains(key) {
+            continue;
+        }
+        let path = PathBuf::from(key);
+        let mut findings = Vec::new();
+        let health = if !path_within_root(&path, &env.home_dir) {
+            findings.push(
+                "stale target receipt points outside current home directory; run `kith install --apply` to clean up"
+                    .into(),
+            );
+            TargetHealth::Orphaned
+        } else {
+            match read_regular_optional(&path, &env.home_dir) {
+                Err(err) => {
+                    findings.push(err.to_string());
+                    TargetHealth::Conflict
+                }
+                Ok(None) => {
+                    findings.push(
+                        "retired runtime receipt remains (file already absent); run `kith install --apply` to drop receipt"
+                            .into(),
+                    );
+                    TargetHealth::Orphaned
+                }
+                Ok(Some(bytes)) => match String::from_utf8(bytes) {
+                    Err(_) => {
+                        findings.push("retired instruction file is not valid UTF-8".into());
+                        TargetHealth::Conflict
+                    }
+                    Ok(text) => match extract_block(&text, &path) {
+                        Err(err) => {
+                            findings.push(err.to_string());
+                            TargetHealth::Conflict
+                        }
+                        Ok(None) => {
+                            findings.push(
+                                "retired runtime receipt remains (block already absent); run `kith install --apply` to drop receipt"
+                                    .into(),
+                            );
+                            TargetHealth::Orphaned
+                        }
+                        Ok(Some((_, _, block))) => {
+                            let on_disk_sha = sha256_hex(block.as_bytes());
+                            if on_disk_sha != rec.block_sha256 {
+                                findings.push(
+                                    "retired runtime's kith block was edited externally; inspect or run `kith install --adopt --apply`"
+                                        .into(),
+                                );
+                                TargetHealth::Tampered
+                            } else {
+                                findings.push(
+                                    "runtime is no longer active on this host; run `kith install --apply` to retire its managed block"
+                                        .into(),
+                                );
+                                TargetHealth::Orphaned
+                            }
+                        }
+                    },
+                },
+            }
+        };
+        overall_ok = false;
+        needs_review = true;
+        retired_targets.push(RetiredTargetRow {
+            runtime: rec.runtime,
+            path,
+            health,
+            findings,
+        });
+    }
+
     // Verify all installed module bodies & reference assets (text and binary blobs).
     let mut asset_rows = Vec::new();
+    let mut active_asset_keys = BTreeSet::new();
     for m in &bundle.modules {
+        active_asset_keys.insert(m.id.clone());
+        if let Some(rec) = receipts.assets.get(&m.id)
+            && rec.install_path != m.install_path
+        {
+            needs_review = true;
+        }
         let row = check_asset(
             env,
             &receipts,
@@ -290,23 +510,52 @@ pub fn run_doctor(
         );
         if row.health != TargetHealth::Ok {
             overall_ok = false;
+            if matches!(row.health, TargetHealth::Tampered | TargetHealth::Conflict) {
+                needs_review = true;
+            }
         }
         asset_rows.push(row);
 
         for r in &m.references {
             let key = format!("{}/references/{}", m.id, r.rel_path);
+            active_asset_keys.insert(key.clone());
             let row = check_asset(env, &receipts, key, &r.install_path, &r.sha256, r.is_binary);
             if row.health != TargetHealth::Ok {
                 overall_ok = false;
+                if matches!(row.health, TargetHealth::Tampered | TargetHealth::Conflict) {
+                    needs_review = true;
+                }
             }
             asset_rows.push(row);
         }
     }
 
+    // Detect orphaned assets still recorded in receipts.
+    for (key, rec) in &receipts.assets {
+        if active_asset_keys.contains(key) {
+            continue;
+        }
+        overall_ok = false;
+        needs_review = true;
+        asset_rows.push(AssetDoctorRow {
+            key: key.clone(),
+            path: rec.install_path.clone(),
+            health: TargetHealth::Orphaned,
+            is_binary: rec.is_binary,
+            findings: vec![
+                "retired module asset still recorded in receipts; run `kith install --apply` interactively to clean up"
+                    .into(),
+            ],
+        });
+    }
+
     let mut t3_findings = Vec::new();
     let mut ag_total = 0usize;
     let mut ag_linked = 0usize;
-    let ag_enabled = loaded.manifest.runtimes.contains(&RuntimeKind::Antigravity);
+    let ag_enabled = target_plan
+        .targets
+        .iter()
+        .any(|t| t.runtime == RuntimeKind::Antigravity);
 
     if let Some(ref t3) = target_plan.t3 {
         for note in &t3.notes {
@@ -318,11 +567,21 @@ pub fn run_doctor(
                 AntigravityBridgeState::Linked => ag_linked += 1,
                 AntigravityBridgeState::Missing => {
                     if ag_enabled {
-                        t3_findings.push(format!(
-                            "T3 Antigravity home {} does not link shared AGENTS.md (fix: `kith t3 link-antigravity --apply`)",
-                            home.agents_link_path.display()
-                        ));
-                        overall_ok = false;
+                        if loaded.host_disabled_antigravity_link {
+                            t3_findings.push(format!(
+                                "T3 Antigravity home {} is unlinked (acknowledged by host.toml `link_antigravity = false`)",
+                                home.agents_link_path.display()
+                            ));
+                        } else {
+                            t3_findings.push(format!(
+                                "T3 Antigravity home {} does not link shared AGENTS.md (fix: `kith t3 link-antigravity --apply`)",
+                                home.agents_link_path.display()
+                            ));
+                            overall_ok = false;
+                            if !loaded.manifest.t3.link_antigravity {
+                                needs_review = true;
+                            }
+                        }
                     }
                 }
                 AntigravityBridgeState::WrongTarget { target } => {
@@ -334,6 +593,7 @@ pub fn run_doctor(
                             home.expected_target.display()
                         ));
                         overall_ok = false;
+                        needs_review = true;
                     }
                 }
                 AntigravityBridgeState::RegularFileConflict => {
@@ -344,6 +604,7 @@ pub fn run_doctor(
                             home.expected_target.display()
                         ));
                         overall_ok = false;
+                        needs_review = true;
                     }
                 }
                 AntigravityBridgeState::Unreadable { error } => {
@@ -352,6 +613,7 @@ pub fn run_doctor(
                         home.agents_link_path.display()
                     ));
                     overall_ok = false;
+                    needs_review = true;
                 }
             }
         }
@@ -363,20 +625,40 @@ pub fn run_doctor(
                     shadow.agents_path.display()
                 ));
                 overall_ok = false;
+                needs_review = true;
             }
         }
     }
 
+    let next_action = if overall_ok {
+        NextAction::None
+    } else if needs_review {
+        NextAction::Review
+    } else {
+        NextAction::Install
+    };
+
     Ok(DoctorReport {
+        report_schema: CURRENT_DOCTOR_REPORT_SCHEMA,
+        kith_version: env!("CARGO_PKG_VERSION").to_string(),
+        os: std::env::consts::OS.to_string(),
         ok: overall_ok,
+        next_action,
+        base_input_sha256: bundle.base_input_sha256.clone(),
         input_sha256: bundle.input_sha256.clone(),
         block_sha256: bundle.block_sha256.clone(),
+        layers: bundle.layers.clone(),
+        local_override_active: loaded.host_config_path.is_some(),
+        host_config_path: loaded.host_config_path.clone(),
         targets: target_rows,
+        skipped_runtimes: target_plan.skipped.clone(),
+        retired_targets,
         assets: asset_rows,
         t3_antigravity_homes_total: ag_total,
         t3_antigravity_homes_linked: ag_linked,
         t3_findings,
         custom_home_warnings: target_plan.custom_home_warnings.clone(),
+        warnings: bundle.warnings.clone(),
     })
 }
 
