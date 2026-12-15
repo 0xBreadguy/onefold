@@ -10,7 +10,7 @@
 
 | Layer | Linux / macOS | Windows | Synced? | Owned by |
 |---|---|---|---|---|
-| **`kith` binary** | `~/.cargo/bin/kith` or package manager | `%USERPROFILE%\.cargo\bin\kith.exe` or package manager | Never in config repo | Cargo / GitHub Releases / Homebrew |
+| **`kith` binary** | `~/.local/bin/kith` or `~/.cargo/bin/kith` | `%LOCALAPPDATA%\kith\bin\kith.exe` or `%USERPROFILE%\.cargo\bin\kith.exe` | Never in config repo | GitHub Releases / Cargo (`--git`) |
 | **Portable context repo** (`config_dir`) | `~/.config/kith/` | `%APPDATA%\kith\` | **Yes (Git)** | Your private or public Git repo (`kith.toml`, `core.md`, `modules/`, `.gitattributes`) |
 | **Host overrides & state** (`data_dir`) | `~/.local/share/kith/` | `%LOCALAPPDATA%\kith\` | **Never** | Local machine (`host.toml`, `receipts.json`, `backups/`, installed `modules/`, `writer.lock`) |
 | **Runtime instruction files** | `~/.codex/AGENTS.md`, `~/.claude/CLAUDE.md`, … | `%USERPROFILE%\.codex\AGENTS.md`, … | **Never** | Compiled locally by `kith install --apply` |
@@ -19,7 +19,7 @@
 
 - Compiled instruction blocks embed **host-absolute install paths** (such as `/Users/you/.local/share/kith/modules/visual/module.md` or `C:\Users\you\AppData\Local\kith\modules\visual\module.md`). As a result, `block_sha256` intentionally differs across hosts and OSes.
 - `receipts.json` is keyed by local absolute paths and tracks first-touch backups on that machine. Copying `receipts.json` across machines produces stale cross-home receipts.
-- Cross-OS revision identity lives in **`base_input_sha256`** and **`layers[].sha256`** in `kith doctor --json`, which normalize line endings (`CRLF` → `LF`) and relative paths (`/`) and exclude host overrides.
+- Cross-OS revision identity lives in **`base_input_sha256`** and **`layers[].sha256`** in `kith doctor --json`, which normalize line endings (`CRLF` → `LF`) and relative paths (`/`) and exclude host overrides. Note that `base_input_sha256` hashes **layer 0 only** (`kith.toml`, root `core.md`, and root `modules/`), so keep shared `kith.toml` free of machine-specific paths and compare `layers[]` directly if you use nested overlays.
 
 ### Hard boundaries
 
@@ -34,13 +34,25 @@ Keep `~/.config/kith/` strictly free of secrets, runtime auth JSONs, MCP server 
 
 ## 2. Installing & upgrading `kith` without lockstep deployments
 
-Install `kith` natively on each machine from source (Rust 1.88+):
+Install `kith` natively on each machine from [GitHub Releases](https://github.com/0xBreadguy/kith/releases) (no Rust toolchain required):
 
 ```sh
-cargo install --locked --git https://github.com/0xBreadguy/kith
+# Linux / macOS
+curl -fsSL https://raw.githubusercontent.com/0xBreadguy/kith/v0.2.1/scripts/install.sh | sh
 ```
 
-*(When prebuilt release archives or a Homebrew tap are published, install from your platform's package channel rather than committing binaries into your context repo.)*
+```powershell
+# Windows (PowerShell)
+irm https://raw.githubusercontent.com/0xBreadguy/kith/v0.2.1/scripts/install.ps1 | iex
+```
+
+Or build from source (Rust 1.88+ via `rustup`; note that `kith` on crates.io is an unrelated package):
+
+```sh
+cargo install --locked --git https://github.com/0xBreadguy/kith --tag v0.2.1
+```
+
+*(Never commit binaries into your context repo.)*
 
 ### How mixed versions coexist safely
 
@@ -184,7 +196,9 @@ git -C ~/.config/kith pull --ff-only && kith install --apply && kith doctor
 git -C "$env:APPDATA\kith" pull --ff-only
 if ($LASTEXITCODE -eq 0) {
     kith install --apply
-    kith doctor
+    if ($LASTEXITCODE -eq 0) {
+        kith doctor
+    }
 }
 ```
 
@@ -267,7 +281,7 @@ ConditionPathIsDirectory=%h/.config/kith/.git
 [Service]
 Type=oneshot
 Environment=GIT_TERMINAL_PROMPT=0
-Environment=GIT_SSH_COMMAND=ssh -o BatchMode=yes -o ConnectTimeout=5
+Environment="GIT_SSH_COMMAND=ssh -o BatchMode=yes -o ConnectTimeout=5"
 ExecStart=/bin/sh -ec 'test -z "$(git -C "$HOME/.config/kith" status --porcelain)" && git -C "$HOME/.config/kith" pull --ff-only --quiet && "$HOME/.cargo/bin/kith" install --apply --unattended'
 ```
 

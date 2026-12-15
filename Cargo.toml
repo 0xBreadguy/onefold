@@ -1,10 +1,10 @@
 [package]
 name = "kith-cli"
-version = "0.2.0"
+version = "0.2.1"
 edition = "2024"
 rust-version = "1.88"
 license = "MIT"
-description = "Single-binary portable context compiler for T3 Code runtimes"
+description = "Single-binary portable context compiler for coding agents (standalone or with T3 Code)"
 repository = "https://github.com/0xBreadguy/kith"
 readme = "README.md"
 keywords = ["cli", "ai", "t3code", "agents", "context"]

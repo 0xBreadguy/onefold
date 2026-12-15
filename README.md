@@ -5,64 +5,77 @@
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Rust](https://img.shields.io/badge/rust-1.88%2B-orange.svg)](Cargo.toml)
 
-*Now kith.* — a single-binary **portable context compiler** for [T3 Code](https://github.com/pingdotgg/t3code).
+*Now kith.* — a single-binary **portable context compiler** for coding agents.
 
-`kith` compiles your always-loaded principles (`core.md`) and on-demand judgment modules (`modules/`) into the global instruction files of Codex, Claude Code, OpenCode, Antigravity, and Grok Build—with explicit byte-budget visibility, zero clobbering of existing dotfiles, and real drift verification.
+Write your always-loaded principles (`core.md`) and on-demand taste modules (`modules/`) once, and compile them into the global instruction files of **Codex, Claude Code, OpenCode, Antigravity, and Grok Build**—standalone or alongside [T3 Code](https://github.com/pingdotgg/t3code)—with explicit byte budgets, zero clobbering of existing dotfiles, and SHA-256 drift verification.
 
-## How kith fits in a composable stack
+### What `kith` actually writes
 
-`kith` is deliberately one puzzle piece—it compiles your portable personal judgment (`#![forbid(unsafe_code)]`, zero credentials, zero edits to runtime auth/MCP configs) and stays out of every neighboring layer's way:
-
-| Layer | Owns | Example shape |
-|---|---|---|
-| **Orchestrator** | Threads, worktrees, delegation, native MCP wiring | T3 Code |
-| **Personal judgment** | Slow-changing principles (`core.md`) & domain taste (`modules/` + `references/`) | **`kith`** |
-| **Procedural skills** | Multi-step tool workflows & playbooks loaded by name | `npx skills` / `SKILL.md` |
-| **Durable memory** | Growing facts, session history, searchable project notes | Basic Memory / memory MCP |
-| **Tool & credential gateway** | Remote APIs, OAuth/token vaults, per-action approvals | Executor / MCP servers |
-| **Deterministic guardrails** | Hard command enforcement, output bounding, formatting | Shell guards, pre-tool hooks |
-| **Project repo rules** | Codebase-specific architecture, build/test commands | Repo `AGENTS.md` / `CLAUDE.md` |
-
-Two rules of thumb: **if it grows every week, put it in a memory MCP (not `core.md`); if it must be enforced mechanically, put it in a hook or shell guard (not Markdown prose).** See **[The composable stack](docs/stack.md)** for boundaries and **[Migrating an existing setup](docs/migrating.md)** for a step-by-step audit rubric and copy-paste agent migration prompt.
-
-## How it works: two loading tiers, one modular primitive
-
-```text
-~/.config/kith/
-├── kith.toml            # enabled runtimes, flat overlays, T3 settings
-├── core.md              # Tier 1: always loaded on every turn (keep lean)
-└── modules/             # Tier 2: on-demand, triggered by `when:`
-    ├── engineering.md   # single-file module
-    ├── writing.md
-    └── visual/          # folder module with references/examples
-        ├── module.md
-        └── references/
-            └── examples.md
-```
-
-Every module declares strict flat frontmatter right at the top of its Markdown file:
+Every runtime instruction file gets one managed block spliced around your existing hand-written rules:
 
 ```markdown
----
-when: Designing, building, or reviewing user-facing UI, layouts, or visual polish
-inline: Prefer dense tables for repeated comparison over card grids; lock one visual direction and verify rendered output directly.
-runtimes: [codex, claude, antigravity] # optional; omit for all enabled runtimes
----
+<!-- kith:begin -->
+# Core principles
+Lead with the outcome. Verify behavior with real checks before claiming done.
+
+## On-demand context modules
+When a task matches a module below, read the full module file before acting:
+
+- **engineering** — when: Designing, implementing, refactoring, or debugging code
+  > Prefer direct, small abstractions over premature indirection; fail closed on invalid state.
+  *read:* `/Users/you/.local/share/kith/modules/engineering.md`
+- **visual** — when: Designing, building, or reviewing user-facing UI or visual polish
+  > Prefer dense tables for repeated comparison over card grids; verify rendered output directly.
+  *read:* `/Users/you/.local/share/kith/modules/visual/module.md` *(+references)*
+<!-- kith:end -->
 ```
 
-- **`when:`** tells agents when to load the full module (multiple modules can trigger on the same task).
-- **`inline:`** (optional) ships a crisp 1–2 line axiom directly in the compiled index so your sharpest judgment is always in context even if an agent skips opening the file.
-- **`references/`** (optional) installs alongside `module.md` under `~/.local/share/kith/modules/<id>/references/`—supporting Markdown, exemplary code, and binary screenshots hashed as opaque blobs.
+And every install starts with a read-only preview (`--apply` is always opt-in):
+
+```text
+kith install (preview — pass --apply to write)
+  runtime instruction files:
+    - [append] codex:       ~/.codex/AGENTS.md (1842 B), preserved 14 existing user lines [backup before first edit]
+    - [append] claude:      ~/.claude/CLAUDE.md (1842 B), preserved 22 existing user lines [backup before first edit]
+    - [create] antigravity: ~/.gemini/config/AGENTS.md (1842 / 24000 B Antigravity limit)
+  skipped runtimes (not present or excluded on this host):
+    - grok: excluded in host.toml
+```
+
+**Why not just symlink one `AGENTS.md` everywhere?**
+- **Per-runtime scoping & byte budgets:** Filter modules with `runtimes: [codex, claude]` and enforce Antigravity's 24,000-byte truncation cap before anything gets silently cut off.
+- **Two-tier loading with inline axioms:** Keep `core.md` lean while shipping crisp 1-line `inline:` axioms in the index and full bodies + `references/` on disk for agents to read on demand.
+- **Safe coexistence & drift receipts:** Preserves your existing rules outside `<!-- kith:begin -->` / `<!-- kith:end -->`, takes collision-resistant backups, and distinguishes `outdated` config edits from `tampered` external edits.
 
 ## Quick start
 
-Install from source (Rust 1.88+, crate `kith-cli`, binary `kith`):
+### Install
+
+**Prebuilt binaries (recommended — no Rust toolchain required):**
 
 ```sh
-cargo install --locked --git https://github.com/0xBreadguy/kith
+# macOS (arm64/x64) & Linux (x64/arm64) — verifies SHA-256 checksum
+curl -fsSL https://raw.githubusercontent.com/0xBreadguy/kith/v0.2.1/scripts/install.sh | sh
+```
+
+```powershell
+# Windows (x64) — verifies SHA-256 checksum
+irm https://raw.githubusercontent.com/0xBreadguy/kith/v0.2.1/scripts/install.ps1 | iex
+```
+
+Archives and `SHA256SUMS.txt` are also published on [GitHub Releases](https://github.com/0xBreadguy/kith/releases).
+
+**From source (Rust 1.88+ via `rustup` — distro `apt`/`dnf` Rust is often older than 1.88):**
+
+> **Package-name note:** `kith` on crates.io is an unrelated Teleport database TUI whose binary is also named `kith`. Do **not** run `cargo install kith`. Install from this repository (crate `kith-cli`, binary `kith`):
+
+```sh
+cargo install --locked --git https://github.com/0xBreadguy/kith --tag v0.2.1
 # or from a local checkout:
 cargo install --locked --path .
 ```
+
+### Initialize, inspect, and apply
 
 Initialize `~/.config/kith/` (pick one; scans existing runtime files without modifying them):
 
@@ -80,7 +93,7 @@ By default, `kith` targets every enabled runtime whose config directory exists o
 skip_runtimes = ["grok"]
 ```
 
-Inspect what your agent always knows, what it can discover, and what each piece costs against Antigravity's 24,000-byte limit:
+Inspect what your agent always loads, which modules match a task (deterministic keyword/stem matching against `when:`, which agents read as guidance), and what each piece costs against Antigravity's 24,000-byte limit:
 
 ```sh
 kith render --explain
@@ -114,8 +127,54 @@ Cleanly remove `kith`-managed blocks, owned module assets, and `kith`-created An
 ```sh
 kith uninstall             # preview
 kith uninstall --apply     # strip managed blocks, owned assets, and owned links
-cargo uninstall kith-cli   # remove the binary (crate name is kith-cli)
+# remove the binary (depending on how you installed it):
+rm -f ~/.local/bin/kith    # or: cargo uninstall kith-cli
 ```
+
+## How it works: two loading tiers, one modular primitive
+
+```text
+~/.config/kith/
+├── kith.toml            # enabled runtimes, flat overlays, T3 settings
+├── core.md              # Tier 1: always loaded on every turn (keep lean)
+└── modules/             # Tier 2: on-demand, triggered by `when:`
+    ├── engineering.md   # single-file module
+    ├── writing.md
+    └── visual/          # folder module with references/examples
+        ├── module.md
+        └── references/
+            └── examples.md
+```
+
+Every module declares strict flat frontmatter right at the top of its Markdown file:
+
+```markdown
+---
+when: Designing, building, or reviewing user-facing UI, layouts, or visual polish
+inline: Prefer dense tables for repeated comparison over card grids; lock one visual direction and verify rendered output directly.
+runtimes: [codex, claude, antigravity] # optional; omit for all enabled runtimes
+---
+```
+
+- **`when:`** tells agents when to load the full module (multiple modules can trigger on the same task).
+- **`inline:`** (optional) ships a crisp 1–2 line axiom directly in the compiled index so your sharpest judgment is always in context even if an agent skips opening the file.
+- **`references/`** (optional) installs alongside `module.md` under `~/.local/share/kith/modules/<id>/references/`—supporting Markdown, exemplary code, and binary screenshots hashed as opaque blobs.
+
+## How kith fits in a composable stack
+
+`kith` is deliberately one puzzle piece—it compiles your portable personal judgment (`#![forbid(unsafe_code)]`, zero credentials, zero edits to runtime auth/MCP configs) and stays out of every neighboring layer's way:
+
+| Layer | Owns | Example shape |
+|---|---|---|
+| **Orchestrator** | Threads, worktrees, delegation, native MCP wiring | T3 Code |
+| **Personal judgment** | Slow-changing principles (`core.md`) & domain taste (`modules/` + `references/`) | **`kith`** |
+| **Procedural skills** | Multi-step tool workflows & playbooks loaded by name | `npx skills` / `SKILL.md` |
+| **Durable memory** | Growing facts, session history, searchable project notes | Basic Memory / memory MCP |
+| **Tool & credential gateway** | Remote APIs, OAuth/token vaults, per-action approvals | Executor / MCP servers |
+| **Deterministic guardrails** | Hard command enforcement, output bounding, formatting | Shell guards, pre-tool hooks |
+| **Project repo rules** | Codebase-specific architecture, build/test commands | Repo `AGENTS.md` / `CLAUDE.md` |
+
+Two rules of thumb: **if it grows every week, put it in a memory MCP (not `core.md`); if it must be enforced mechanically, put it in a hook or shell guard (not Markdown prose).** See **[The composable stack](docs/stack.md)** for boundaries and **[Migrating an existing setup](docs/migrating.md)** for a step-by-step audit rubric and copy-paste agent migration prompt.
 
 ## Multi-machine setup
 
@@ -131,7 +190,7 @@ See the full **[Multi-machine guide](docs/multi-machine.md)** for bootstrap step
 
 - **Flat, content-only overlays:** Put host-specific overlays in `~/.local/share/kith/host.toml` (or shared overlays in `kith.toml` via `overlays = [...]` / `[[overlays]]` with `allow_override = true`, or one-off `--overlay <dir>`). Overlays cannot carry nested manifests (`kith.toml` / `host.toml`) or alter install destinations; overriding a module replaces it whole by ID (never file-level merge).
 - **Marked-block preservation:** Existing text and line endings outside `<!-- kith:begin -->` / `<!-- kith:end -->` stay untouched (preserving existing Unix file permissions on rewritten targets), with collision-resistant first-touch and override backups under `~/.local/share/kith/backups/`.
-- **Dual-hash receipts:** `~/.local/share/kith/receipts.json` stores hashes only (`input_sha256` and per-target `block_sha256`), persisted incrementally per write to prevent partial-apply drift and distinguishing `outdated` config edits from `tampered` external edits inside a managed block.
+- **Dual-hash receipts:** `~/.local/share/kith/receipts.json` tracks local paths, backup/bridge metadata, and SHA-256 digests (`input_sha256` and per-target `block_sha256`, never source contents or secrets), persisted incrementally per write to prevent partial-apply drift and distinguishing `outdated` config edits from `tampered` external edits inside a managed block.
 - **T3-aware read-only safety:** Never writes inside `~/.t3/userdata/providers/codex/*/shadow` (where replacing a symlink with a regular file breaks Codex startup), flags `~/.codex/AGENTS.override.md` shadowing, and warns about custom per-instance `homePath` configs.
 
 ## Agent & automation ergonomics
@@ -142,9 +201,9 @@ See the full **[Multi-machine guide](docs/multi-machine.md)** for bootstrap step
 
 ## Platform notes
 
-- **Linux, macOS, & Windows:** Pure safe Rust (`#![forbid(unsafe_code)]`), cross-platform advisory locking (`fd-lock`), atomic replace with Windows sharing-violation retries, and CRLF-normalized text hashing.
+- **Linux, macOS, & Windows:** Pure safe Rust (`#![forbid(unsafe_code)]`), cross-platform advisory locking (`fd-lock`), atomic replace with Windows sharing-violation retries, portable case-collision / reserved-name checks, and CRLF-normalized text hashing.
 - **Windows symlink note:** Creating single-file symlinks via `kith t3 link-antigravity` requires Windows Developer Mode or elevated privileges; `kith` reports that prerequisite clearly instead of failing silently.
 
 ## License
 
-[MIT](LICENSE) — see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for crate licenses.
+[MIT](LICENSE) — see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for crate licenses (prebuilt release archives also bundle full third-party license texts in `THIRD_PARTY_LICENSES.txt`).
