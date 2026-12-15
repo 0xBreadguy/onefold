@@ -135,7 +135,7 @@ impl InitReport {
         out.push_str("\nNext steps:\n");
         out.push_str("  1. Inspect your context budget:   kith render --explain\n");
         out.push_str(
-            "  2. Test module triggers:          kith why --runtime claude \"restyle the settings page\"\n",
+            "  2. Test module triggers:          kith why --runtime claude \"restyle the settings UI layout\"\n",
         );
         out.push_str("  3. Preview changes (zero edits):  kith install\n");
         out.push_str("  4. Apply atomically with backups: kith install --apply\n");

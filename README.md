@@ -65,7 +65,7 @@ kith init --import claude  # copies an existing runtime file into core.md (non-d
 
 > Note: `--import <runtime>` leaves the original file untouched, so that runtime will see the imported rules twice after `kith install --apply` until you trim the unmanaged copy outside `<!-- kith:begin --> ... <!-- kith:end -->`.
 
-By default, `kith` targets every enabled runtime whose config directory exists on this machine. To exclude a runtime on one machine—for example, if Grok Build already reads `~/.claude/CLAUDE.md` via its compatibility setting—add `~/.local/share/kith/host.toml` (`%LOCALAPPDATA%\kith\host.toml` on Windows):
+By default, `kith` targets every enabled runtime whose config directory exists on this machine. To exclude a runtime on one machine—for example, if Grok Build already reads `~/.claude/CLAUDE.md` via its compatibility setting—create `~/.local/share/kith/host.toml` (`%LOCALAPPDATA%\kith\host.toml` on Windows; run `mkdir -p ~/.local/share/kith` first if you haven't installed yet):
 
 ```toml
 skip_runtimes = ["grok"]
@@ -85,7 +85,6 @@ Preview every change before writing a byte, inspect exact line diffs across bloc
 kith install               # dry-run preview (shows preserved user lines & byte counts)
 kith install --diff        # read-only diff (blocks, module assets, retirements, bridges)
 kith install --apply       # atomic per-file writes + backups + incremental receipts
-kith doctor                # verifies receipts (outdated vs tampered), 24 KB cap, T3 links
 ```
 
 If you run Antigravity inside T3 Code, bridge T3's per-instance `<profile>/config/AGENTS.md` to `~/.gemini/config/AGENTS.md` after installing (fail-closed; never overwrites a regular file):
@@ -93,6 +92,12 @@ If you run Antigravity inside T3 Code, bridge T3's per-instance `<profile>/confi
 ```sh
 kith t3 link-antigravity          # preview
 kith t3 link-antigravity --apply  # create missing symlinks
+```
+
+Verify live receipts, 24 KB caps, and T3 links:
+
+```sh
+kith doctor                # verifies receipts (outdated vs tampered), 24 KB cap, T3 links
 ```
 
 Cleanly remove `kith`-managed blocks, owned module assets, and `kith`-created Antigravity links without touching your hand-written content (your `~/.config/kith/` sources and `~/.local/share/kith/backups/` remain):
