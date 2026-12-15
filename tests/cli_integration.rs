@@ -1014,7 +1014,13 @@ fn global_json_parity_and_install_diff_cover_all_commands() {
     assert_eq!(app_json["applied"], true);
     assert_eq!(app_json["ok"], true);
 
-    // 4. Tamper with Codex block, then inspect with `kith install --diff --json`.
+    // 4. Clean diff exits 0; tampering triggers exit 1 while still emitting the full diff JSON.
+    let clean_diff = run_kith(home, &["install", "--diff", "--json"]);
+    assert_eq!(clean_diff.status.code(), Some(0));
+    let clean_diff_json: serde_json::Value = serde_json::from_slice(&clean_diff.stdout).unwrap();
+    assert_eq!(clean_diff_json["ok"], true);
+    assert_eq!(clean_diff_json["has_conflicts"], false);
+
     let codex_path = home.join(".codex/AGENTS.md");
     let tampered = fs::read_to_string(&codex_path)
         .unwrap()
@@ -1022,10 +1028,11 @@ fn global_json_parity_and_install_diff_cover_all_commands() {
     fs::write(&codex_path, tampered).unwrap();
 
     let diff = run_kith(home, &["install", "--diff", "--json"]);
-    assert!(diff.status.success(), "stdout: {}", stdout_str(&diff));
+    assert_eq!(diff.status.code(), Some(1), "stdout: {}", stdout_str(&diff));
     let diff_json: serde_json::Value = serde_json::from_slice(&diff.stdout).unwrap();
     assert_eq!(diff_json["command"], "install");
     assert_eq!(diff_json["mode"], "diff");
+    assert_eq!(diff_json["ok"], false);
     assert_eq!(diff_json["has_conflicts"], true);
     let codex_diff = diff_json["targets"]
         .as_array()
@@ -1138,5 +1145,80 @@ fn broken_pipe_exits_cleanly_without_aborting() {
         "expected clean exit on broken pipe, got {:?}, stderr: {}",
         out.status,
         stderr_str(&out)
+    );
+}
+
+#[test]
+fn init_examples_protects_existing_modules_and_usage_errors_honor_json_flag() {
+    let tmp = TempDir::new().unwrap();
+    let home = tmp.path();
+
+    // Hand-authored module without kith.toml must not be clobbered by `init --examples`.
+    let writing_mod = home.join(".config/kith/modules/writing.md");
+    fs::create_dir_all(writing_mod.parent().unwrap()).unwrap();
+    let custom_writing = "---\nwhen: Custom\n---\n\n# My personal writing rules\n";
+    fs::write(&writing_mod, custom_writing).unwrap();
+
+    let blocked = run_kith(home, &["init", "--examples", "--json"]);
+    assert_eq!(blocked.status.code(), Some(1));
+    let blocked_json: serde_json::Value = serde_json::from_slice(&blocked.stdout).unwrap();
+    assert_eq!(blocked_json["ok"], false);
+    assert_eq!(fs::read_to_string(&writing_mod).unwrap(), custom_writing);
+
+    // With --force, existing starter module is backed up before overwriting.
+    let forced = run_kith(home, &["init", "--examples", "--force", "--json"]);
+    assert!(forced.status.success(), "stdout: {}", stdout_str(&forced));
+    let forced_json: serde_json::Value = serde_json::from_slice(&forced.stdout).unwrap();
+    let backups = forced_json["backed_up_files"].as_array().unwrap();
+    assert_eq!(backups.len(), 1);
+    let backup_path = PathBuf::from(backups[0].as_str().unwrap());
+    assert_eq!(fs::read_to_string(&backup_path).unwrap(), custom_writing);
+
+    // Invalid CLI flag with --json emits structured JSON usage error on stdout with exit 2.
+    let usage = run_kith(home, &["--json", "install", "--not-a-real-flag"]);
+    assert_eq!(usage.status.code(), Some(2));
+    let usage_json: serde_json::Value = serde_json::from_slice(&usage.stdout).unwrap();
+    assert_eq!(usage_json["ok"], false);
+    assert_eq!(usage_json["error"]["kind"], "usage");
+}
+
+#[cfg(unix)]
+#[test]
+fn reference_symlink_cycle_and_symlinked_root_fail_closed() {
+    use std::os::unix::fs::symlink;
+
+    let tmp = TempDir::new().unwrap();
+    let home = tmp.path();
+    seed_runtime_dirs(home, &[".codex"]);
+    assert!(run_kith(home, &["init", "--examples"]).status.success());
+
+    // Directory symlink cycle inside references/ fails closed cleanly.
+    let refs_dir = home.join(".config/kith/modules/visual/references");
+    symlink(&refs_dir, refs_dir.join("loop")).unwrap();
+    let render = run_kith(home, &["render", "--json"]);
+    assert_eq!(render.status.code(), Some(1));
+    let json: serde_json::Value = serde_json::from_slice(&render.stdout).unwrap();
+    assert_eq!(json["ok"], false);
+    assert_eq!(json["error"]["kind"], "unsafe_path");
+    assert!(json["error"]["message"].as_str().unwrap().contains("cycle"));
+    fs::remove_file(refs_dir.join("loop")).unwrap();
+
+    // Symlinked allowed root (--home pointing to a symlink) fails closed on target access.
+    let real_home = tmp.path().join("real-home");
+    let link_home = tmp.path().join("link-home");
+    fs::create_dir_all(real_home.join(".codex")).unwrap();
+    symlink(&real_home, &link_home).unwrap();
+    assert!(run_kith(&real_home, &["init"]).status.success());
+
+    let bad = run_kith(&link_home, &["install", "--json"]);
+    assert_eq!(bad.status.code(), Some(1));
+    let bad_json: serde_json::Value = serde_json::from_slice(&bad.stdout).unwrap();
+    assert_eq!(bad_json["ok"], false);
+    assert_eq!(bad_json["error"]["kind"], "unsafe_path");
+    assert!(
+        bad_json["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("symlink allowed root")
     );
 }

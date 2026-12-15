@@ -1018,6 +1018,15 @@ pub fn apply_install(
         // 1. Retire disabled runtime blocks FIRST (before removing assets those blocks may reference).
         // Persist receipts incrementally after each mutation so a mid-run failure never causes false `tampered`.
         for rem in &plan.target_retirements {
+            if !matches!(rem.action, TargetRetirementAction::DropReceiptOnly { .. }) {
+                let current = read_regular_optional(&rem.path, &env.home_dir)?;
+                if current != rem.original_bytes {
+                    return Err(KithError::OwnershipConflict {
+                        path: rem.path.clone(),
+                        reason: "retired destination file changed on disk during apply; rerun `kith install`".into(),
+                    });
+                }
+            }
             match &rem.action {
                 TargetRetirementAction::DeleteFile => {
                     assert_safe_target(&rem.path, &env.home_dir)?;
@@ -1055,6 +1064,13 @@ pub fn apply_install(
         // 3. Write active assets, persisting receipts after each mutated write.
         for a in &plan.assets {
             if a.changed {
+                let current = read_regular_optional(&a.install_path, &env.data_dir)?;
+                if current != a.original_bytes {
+                    return Err(KithError::OwnershipConflict {
+                        path: a.install_path.clone(),
+                        reason: "installed module asset changed on disk during apply; rerun `kith install`".into(),
+                    });
+                }
                 assert_safe_target(&a.install_path, &env.data_dir)?;
                 atomic_write(&a.install_path, &a.bytes, 0o600)?;
             }
@@ -1081,6 +1097,15 @@ pub fn apply_install(
 
             let mutated = t.action != SpliceAction::Unchanged;
             if mutated {
+                let current = read_regular_optional(&t.path, &env.home_dir)?;
+                if current != t.original_bytes {
+                    return Err(KithError::OwnershipConflict {
+                        path: t.path.clone(),
+                        reason:
+                            "destination file changed on disk during apply; rerun `kith install`"
+                                .into(),
+                    });
+                }
                 if t.needs_first_touch_backup
                     && let Some(ref orig) = t.original_bytes
                 {
@@ -1128,9 +1153,26 @@ pub fn apply_install(
 }
 
 enum PlannedUninstallTargetOp {
-    DeleteFile(PathBuf),
-    Rewrite { path: PathBuf, new_content: String },
+    DeleteFile {
+        path: PathBuf,
+        expected_bytes: Vec<u8>,
+    },
+    Rewrite {
+        path: PathBuf,
+        expected_bytes: Vec<u8>,
+        new_content: String,
+    },
     DropReceiptOnly,
+}
+
+struct PlannedUninstallAsset {
+    key: String,
+    file: Option<PlannedUninstallAssetFile>,
+}
+
+struct PlannedUninstallAssetFile {
+    path: PathBuf,
+    expected_bytes: Vec<u8>,
 }
 
 pub fn uninstall(env: &KithEnv, apply: bool, force: bool) -> Result<Vec<UninstallItem>> {
@@ -1138,7 +1180,7 @@ pub fn uninstall(env: &KithEnv, apply: bool, force: bool) -> Result<Vec<Uninstal
         let mut receipts = ReceiptStore::load(&env.receipts_path())?;
         let mut items = Vec::new();
         let mut planned_targets: Vec<(String, PlannedUninstallTargetOp)> = Vec::new();
-        let mut planned_assets: Vec<(String, Option<PathBuf>)> = Vec::new();
+        let mut planned_assets: Vec<PlannedUninstallAsset> = Vec::new();
 
         // Phase 1: preflight every target and asset BEFORE mutating anything on disk.
         for (key, rec) in &receipts.targets {
@@ -1156,7 +1198,7 @@ pub fn uninstall(env: &KithEnv, apply: bool, force: bool) -> Result<Vec<Uninstal
                 planned_targets.push((key.clone(), PlannedUninstallTargetOp::DropReceiptOnly));
                 continue;
             };
-            let text = String::from_utf8(bytes).map_err(|_| {
+            let text = String::from_utf8(bytes.clone()).map_err(|_| {
                 KithError::Config(format!("file is not valid UTF-8: {}", path.display()))
             })?;
 
@@ -1177,7 +1219,10 @@ pub fn uninstall(env: &KithEnv, apply: bool, force: bool) -> Result<Vec<Uninstal
                             description: "remove file (contained only kith block)".into(),
                             preserved_user_lines: 0,
                         });
-                        op = PlannedUninstallTargetOp::DeleteFile(path.clone());
+                        op = PlannedUninstallTargetOp::DeleteFile {
+                            path: path.clone(),
+                            expected_bytes: bytes,
+                        };
                     }
                     RemoveOutcome::Rewrite {
                         new_content,
@@ -1192,6 +1237,7 @@ pub fn uninstall(env: &KithEnv, apply: bool, force: bool) -> Result<Vec<Uninstal
                         });
                         op = PlannedUninstallTargetOp::Rewrite {
                             path: path.clone(),
+                            expected_bytes: bytes,
                             new_content,
                         };
                     }
@@ -1214,22 +1260,53 @@ pub fn uninstall(env: &KithEnv, apply: bool, force: bool) -> Result<Vec<Uninstal
                     description: format!("remove installed asset '{key}'"),
                     preserved_user_lines: 0,
                 });
-                planned_assets.push((key.clone(), Some(rec.install_path.clone())));
+                planned_assets.push(PlannedUninstallAsset {
+                    key: key.clone(),
+                    file: Some(PlannedUninstallAssetFile {
+                        path: rec.install_path.clone(),
+                        expected_bytes: bytes,
+                    }),
+                });
             } else {
-                planned_assets.push((key.clone(), None));
+                planned_assets.push(PlannedUninstallAsset {
+                    key: key.clone(),
+                    file: None,
+                });
             }
         }
 
-        // Phase 2: apply validated mutations and persist receipts incrementally.
+        // Phase 2: apply validated mutations, re-verifying bytes immediately before each write/delete,
+        // and persist receipts incrementally.
         if apply {
             let modules_root = env.modules_install_dir();
             for (key, op) in planned_targets {
                 match op {
-                    PlannedUninstallTargetOp::DeleteFile(path) => {
+                    PlannedUninstallTargetOp::DeleteFile {
+                        path,
+                        expected_bytes,
+                    } => {
+                        let current = read_regular_optional(&path, &env.home_dir)?;
+                        if current.as_deref() != Some(expected_bytes.as_slice()) {
+                            return Err(KithError::OwnershipConflict {
+                                path,
+                                reason: "target file changed on disk during uninstall; rerun `kith uninstall`".into(),
+                            });
+                        }
                         assert_safe_target(&path, &env.home_dir)?;
                         std::fs::remove_file(&path).map_err(|e| KithError::io(&path, e))?;
                     }
-                    PlannedUninstallTargetOp::Rewrite { path, new_content } => {
+                    PlannedUninstallTargetOp::Rewrite {
+                        path,
+                        expected_bytes,
+                        new_content,
+                    } => {
+                        let current = read_regular_optional(&path, &env.home_dir)?;
+                        if current.as_deref() != Some(expected_bytes.as_slice()) {
+                            return Err(KithError::OwnershipConflict {
+                                path,
+                                reason: "target file changed on disk during uninstall; rerun `kith uninstall`".into(),
+                            });
+                        }
                         assert_safe_target(&path, &env.home_dir)?;
                         atomic_write(&path, new_content.as_bytes(), 0o600)?;
                     }
@@ -1238,13 +1315,24 @@ pub fn uninstall(env: &KithEnv, apply: bool, force: bool) -> Result<Vec<Uninstal
                 receipts.targets.remove(&key);
                 receipts.save(&env.receipts_path())?;
             }
-            for (key, maybe_path) in planned_assets {
-                if let Some(path) = maybe_path {
+            for asset in planned_assets {
+                if let Some(PlannedUninstallAssetFile {
+                    path,
+                    expected_bytes,
+                }) = asset.file
+                {
+                    let current = read_regular_optional(&path, &env.data_dir)?;
+                    if current.as_deref() != Some(expected_bytes.as_slice()) {
+                        return Err(KithError::OwnershipConflict {
+                            path,
+                            reason: "installed module asset changed on disk during uninstall; rerun `kith uninstall`".into(),
+                        });
+                    }
                     assert_safe_target(&path, &env.data_dir)?;
                     std::fs::remove_file(&path).map_err(|e| KithError::io(&path, e))?;
                     prune_empty_parents(&path, &modules_root);
                 }
-                receipts.assets.remove(&key);
+                receipts.assets.remove(&asset.key);
                 receipts.save(&env.receipts_path())?;
             }
         }
@@ -1272,7 +1360,11 @@ fn unified_line_diff(old: &str, new: &str, old_label: &str, new_label: &str) -> 
     };
 
     let mut out = format!("--- {old_label}\n+++ {new_label}\n");
-    if old_lines.len() * new_lines.len() > 250_000 {
+    if old_lines
+        .len()
+        .checked_mul(new_lines.len())
+        .is_none_or(|p| p > 250_000)
+    {
         // Fallback for unusually large blocks to keep diff computation fast and bounded.
         for l in &old_lines {
             out.push_str(&format!("-{l}\n"));

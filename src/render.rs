@@ -14,6 +14,10 @@ use crate::targets::{SkippedRuntime, TargetPlan};
 
 pub const MARKER_BEGIN: &str = "<!-- kith:begin -->";
 pub const MARKER_END: &str = "<!-- kith:end -->";
+const MAX_REF_DEPTH: usize = 16;
+const MAX_REF_FILES: usize = 256;
+const MAX_REF_FILE_BYTES: u64 = 16 * 1024 * 1024;
+const MAX_REF_TOTAL_BYTES: u64 = 64 * 1024 * 1024;
 
 #[derive(Debug, Clone)]
 pub struct CoreFragment {
@@ -870,7 +874,15 @@ fn collect_layer_modules(
                         refs_src_dir.display()
                     )));
                 }
-                collect_references(&refs_src_dir, &refs_src_dir, root, &refs_install_dir)?
+                let mut ref_limits = ReferenceWalkState::new(&refs_src_dir)?;
+                collect_references(
+                    &refs_src_dir,
+                    &refs_src_dir,
+                    root,
+                    &refs_install_dir,
+                    0,
+                    &mut ref_limits,
+                )?
             } else {
                 Vec::new()
             };
@@ -899,14 +911,46 @@ fn collect_layer_modules(
     Ok(out)
 }
 
+struct ReferenceWalkState {
+    visited_dirs: BTreeSet<PathBuf>,
+    seen_rel_paths: BTreeSet<String>,
+    file_count: usize,
+    total_bytes: u64,
+}
+
+impl ReferenceWalkState {
+    fn new(root_dir: &Path) -> Result<Self> {
+        let mut visited_dirs = BTreeSet::new();
+        let canon = root_dir
+            .canonicalize()
+            .map_err(|e| KithError::io(root_dir, e))?;
+        visited_dirs.insert(canon);
+        Ok(Self {
+            visited_dirs,
+            seen_rel_paths: BTreeSet::new(),
+            file_count: 0,
+            total_bytes: 0,
+        })
+    }
+}
+
 /// Recursively collect reference assets (text or binary screenshots), hashing
-/// non-UTF-8 assets as raw opaque byte blobs.
+/// non-UTF-8 assets as raw opaque byte blobs, with bounded depth/count/size
+/// and strict UTF-8 relative path validation.
 fn collect_references(
     base_refs_dir: &Path,
     current_dir: &Path,
     trusted_layer_root: &Path,
     install_refs_root: &Path,
+    depth: usize,
+    state: &mut ReferenceWalkState,
 ) -> Result<Vec<ResolvedReference>> {
+    if depth > MAX_REF_DEPTH {
+        return Err(KithError::Config(format!(
+            "references directory {} exceeds maximum nesting depth ({MAX_REF_DEPTH})",
+            current_dir.display()
+        )));
+    }
     let mut entries = Vec::new();
     for entry in std::fs::read_dir(current_dir).map_err(|e| KithError::io(current_dir, e))? {
         let entry = entry.map_err(|e| KithError::io(current_dir, e))?;
@@ -918,18 +962,66 @@ fn collect_references(
     for path in entries {
         ensure_inside_root(&path, trusted_layer_root)?;
         if path.is_dir() {
-            let mut nested =
-                collect_references(base_refs_dir, &path, trusted_layer_root, install_refs_root)?;
+            let canon = path.canonicalize().map_err(|e| KithError::io(&path, e))?;
+            if !state.visited_dirs.insert(canon) {
+                return Err(KithError::UnsafePath(format!(
+                    "directory symlink cycle detected at {}",
+                    path.display()
+                )));
+            }
+            let mut nested = collect_references(
+                base_refs_dir,
+                &path,
+                trusted_layer_root,
+                install_refs_root,
+                depth + 1,
+                state,
+            )?;
             collected.append(&mut nested);
         } else if path.is_file() {
+            state.file_count += 1;
+            if state.file_count > MAX_REF_FILES {
+                return Err(KithError::Config(format!(
+                    "module references under {} exceed maximum file count ({MAX_REF_FILES})",
+                    base_refs_dir.display()
+                )));
+            }
+            let meta = std::fs::metadata(&path).map_err(|e| KithError::io(&path, e))?;
+            if meta.len() > MAX_REF_FILE_BYTES {
+                return Err(KithError::Config(format!(
+                    "reference file {} ({} bytes) exceeds maximum single-file size ({MAX_REF_FILE_BYTES} bytes)",
+                    path.display(),
+                    meta.len()
+                )));
+            }
+            state.total_bytes = state.total_bytes.saturating_add(meta.len());
+            if state.total_bytes > MAX_REF_TOTAL_BYTES {
+                return Err(KithError::Config(format!(
+                    "module references under {} exceed maximum cumulative size ({MAX_REF_TOTAL_BYTES} bytes)",
+                    base_refs_dir.display()
+                )));
+            }
+
             let rel = path.strip_prefix(base_refs_dir).map_err(|_| {
                 KithError::UnsafePath(format!("reference escapes {}", base_refs_dir.display()))
             })?;
-            let rel_slash = rel
-                .components()
-                .map(|c| c.as_os_str().to_string_lossy().into_owned())
-                .collect::<Vec<_>>()
-                .join("/");
+            let mut parts = Vec::new();
+            for comp in rel.components() {
+                let Some(s) = comp.as_os_str().to_str() else {
+                    return Err(KithError::Config(format!(
+                        "reference path {} contains non-UTF-8 filename component",
+                        path.display()
+                    )));
+                };
+                parts.push(s.to_owned());
+            }
+            let rel_slash = parts.join("/");
+            if !state.seen_rel_paths.insert(rel_slash.clone()) {
+                return Err(KithError::Config(format!(
+                    "duplicate reference key '{rel_slash}' under {}",
+                    base_refs_dir.display()
+                )));
+            }
             let install_path = install_refs_root.join(rel);
             let raw_bytes = std::fs::read(&path).map_err(|e| KithError::io(&path, e))?;
 

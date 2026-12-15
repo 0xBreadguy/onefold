@@ -146,20 +146,31 @@ pub fn run_init(
     link_antigravity: bool,
     force: bool,
 ) -> Result<InitReport> {
+    let starter = build_starter(RuntimeKind::ALL, link_antigravity, include_examples);
+
     let manifest_path = env.config_dir.join("kith.toml");
     let core_path = env.config_dir.join("core.md");
     if !force {
         if manifest_path.exists() {
             return Err(KithError::Config(format!(
-                "config already exists at {} (pass --force to re-initialize; existing core.md will be backed up first)",
+                "config already exists at {} (pass --force to re-initialize; existing files will be backed up first)",
                 manifest_path.display()
             )));
         }
         if core_path.exists() {
             return Err(KithError::Config(format!(
-                "core.md already exists at {} (pass --force to overwrite; existing core.md will be backed up first)",
+                "core.md already exists at {} (pass --force to overwrite; existing files will be backed up first)",
                 core_path.display()
             )));
+        }
+        for (rel, _) in &starter.example_files {
+            let dest = env.config_dir.join(rel);
+            if dest.exists() {
+                return Err(KithError::Config(format!(
+                    "starter example destination already exists at {} (pass --force to overwrite; existing files will be backed up first)",
+                    dest.display()
+                )));
+            }
         }
     }
 
@@ -190,14 +201,41 @@ pub fn run_init(
         imported_core = Some((rt, src_path, cleaned));
     }
 
-    let starter = build_starter(RuntimeKind::ALL, link_antigravity, include_examples);
-
     let mut backed_up_files = Vec::new();
-    if force && core_path.is_file() {
-        let existing_core = std::fs::read(&core_path).map_err(|e| KithError::io(&core_path, e))?;
-        let backup =
-            save_first_touch_backup(&env.backups_dir(), "kith", "core.md", &existing_core)?;
-        backed_up_files.push(backup);
+    if force {
+        if manifest_path.is_file() {
+            let existing =
+                std::fs::read(&manifest_path).map_err(|e| KithError::io(&manifest_path, e))?;
+            backed_up_files.push(save_first_touch_backup(
+                &env.backups_dir(),
+                "kith",
+                "kith.toml",
+                &existing,
+            )?);
+        }
+        if core_path.is_file() {
+            let existing_core =
+                std::fs::read(&core_path).map_err(|e| KithError::io(&core_path, e))?;
+            backed_up_files.push(save_first_touch_backup(
+                &env.backups_dir(),
+                "kith",
+                "core.md",
+                &existing_core,
+            )?);
+        }
+        for (rel, _) in &starter.example_files {
+            let dest = env.config_dir.join(rel);
+            if dest.is_file() {
+                let existing = std::fs::read(&dest).map_err(|e| KithError::io(&dest, e))?;
+                let slug_name = rel.replace('/', "_");
+                backed_up_files.push(save_first_touch_backup(
+                    &env.backups_dir(),
+                    "kith",
+                    &slug_name,
+                    &existing,
+                )?);
+            }
+        }
     }
 
     atomic_write(&manifest_path, starter.manifest_toml.as_bytes(), 0o600)?;

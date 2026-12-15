@@ -10,7 +10,7 @@ use serde::Serialize;
 use kith::config::{LoadedConfig, RuntimeKind};
 use kith::doctor::{DoctorErrorReport, run_doctor};
 use kith::env::KithEnv;
-use kith::error::{CommandErrorReport, KithError};
+use kith::error::{CommandErrorDetail, CommandErrorReport, KithError};
 use kith::init::run_init;
 use kith::install::{UninstallReport, apply_install, diff_install, plan_install, uninstall};
 use kith::render::render_bundle;
@@ -211,7 +211,39 @@ struct LinkAntigravityReport {
 }
 
 fn main() -> ExitCode {
-    let cli = Cli::parse();
+    let cli = match Cli::try_parse() {
+        Ok(cli) => cli,
+        Err(err) => {
+            if matches!(
+                err.kind(),
+                clap::error::ErrorKind::DisplayHelp | clap::error::ErrorKind::DisplayVersion
+            ) {
+                write_stdout(&err.to_string());
+                return ExitCode::SUCCESS;
+            }
+            if raw_args_request_json() {
+                let envelope = CommandErrorReport {
+                    report_schema: 1,
+                    command: "cli".to_string(),
+                    kith_version: env!("CARGO_PKG_VERSION").to_string(),
+                    os: std::env::consts::OS.to_string(),
+                    ok: false,
+                    error: CommandErrorDetail {
+                        kind: "usage".to_string(),
+                        message: err.to_string().trim().to_string(),
+                        path: None,
+                        hint: Some(
+                            "Run `kith --help` to inspect valid flags and subcommands.".into(),
+                        ),
+                    },
+                };
+                write_json(&envelope);
+            } else {
+                write_stderr_line(err.to_string().trim_end());
+            }
+            return ExitCode::from(2);
+        }
+    };
     let json = cli.json;
     let command_name = cli.command.command_name();
     let is_doctor = matches!(cli.command, Commands::Doctor(_));
@@ -339,12 +371,17 @@ fn run(cli: Cli) -> kith::error::Result<ExitCode> {
 
             if args.diff {
                 let report = diff_install(&env, &loaded, &bundle, &target_plan)?;
+                let has_conflicts = report.has_conflicts;
                 if json {
                     write_json(&report);
                 } else {
                     write_stdout(&report.format_human());
                 }
-                return Ok(ExitCode::SUCCESS);
+                return Ok(if has_conflicts {
+                    ExitCode::from(1)
+                } else {
+                    ExitCode::SUCCESS
+                });
             }
 
             let plan = plan_install(
@@ -490,6 +527,18 @@ fn run(cli: Cli) -> kith::error::Result<ExitCode> {
             }
         },
     }
+}
+
+fn raw_args_request_json() -> bool {
+    for arg in std::env::args_os().skip(1) {
+        if arg == "--" {
+            break;
+        }
+        if arg == "--json" {
+            return true;
+        }
+    }
+    false
 }
 
 fn write_json<T: Serialize>(value: &T) {
