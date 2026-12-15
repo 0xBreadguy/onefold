@@ -5,8 +5,8 @@
 #   curl -fsSL https://raw.githubusercontent.com/0xBreadguy/onefold/v0.2.1/scripts/install.sh | sh
 #
 # Optional environment overrides:
-#   ONEFOLD_VERSION=v0.2.1          Release tag to install (default: v0.2.1)
-#   ONEFOLD_INSTALL_DIR=~/.local/bin Destination directory (default: $HOME/.local/bin)
+#   ONEFOLD_VERSION=v0.2.1            Release tag to install (default: v0.2.1)
+#   ONEFOLD_INSTALL_DIR=~/.local/bin  Destination directory (default: $HOME/.local/bin)
 
 set -eu
 

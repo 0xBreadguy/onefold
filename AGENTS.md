@@ -15,7 +15,7 @@ cargo build --release --locked && ./target/release/onefold --version
 ```
 
 - **Dependency trap:** Whenever `Cargo.toml` or `Cargo.lock` changes, run `python3 scripts/check_notices.py --generate` and commit `THIRD_PARTY_NOTICES.md`. Keep dependencies minimal; MSRV is Rust **1.88** (edition 2024, uses let-chains).
-- **Isolated manual run:** Never test against real `$HOME`—pass `--home "$(mktemp -d)"` (and unset `ONEFOLD_CONFIG_DIR`, `ONEFOLD_DATA_DIR`, `ONEFOLD_T3_STATE_DIR`).
+- **Isolated manual run:** Never test against real `$HOME`—pass `--home "$(mktemp -d)"` (and unset `ONEFOLD_HOME`, `ONEFOLD_CONFIG_DIR`, `ONEFOLD_DATA_DIR`, `ONEFOLD_T3_STATE_DIR`).
 
 ## Change routes
 

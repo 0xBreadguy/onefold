@@ -46,7 +46,7 @@ curl -fsSL https://raw.githubusercontent.com/0xBreadguy/onefold/v0.2.1/scripts/i
 irm https://raw.githubusercontent.com/0xBreadguy/onefold/v0.2.1/scripts/install.ps1 | iex
 ```
 
-Or build from source (Rust 1.88+ via `rustup`; note that `onefold` on crates.io is an unrelated package):
+Or build from source (Rust 1.88+ via `rustup`):
 
 ```sh
 cargo install --locked --git https://github.com/0xBreadguy/onefold --tag v0.2.1
@@ -376,7 +376,7 @@ for host in laptop desktop vps; do
   fi
   printf '%s' "$out" | jq -r --arg h "$host" '
     if .error then
-      "\($h)\tERROR\t\(.onefold_version)\t\(.error.kind): \(.error.message)"
+      "\($h)\tERROR\tv\(.onefold_version)\t\(.error.kind): \(.error.message)"
     else
       "\($h)\t\(if .ok then "OK" else "DRIFT" end)\tv\(.onefold_version)\t\(.os)\tbase=\(.base_input_sha256[0:10])\tnext=\(.next_action)\toverride=\(.local_override_active)"
     end

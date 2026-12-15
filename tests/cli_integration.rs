@@ -8,14 +8,19 @@ fn onefold_bin() -> PathBuf {
     PathBuf::from(env!("CARGO_BIN_EXE_onefold"))
 }
 
-fn run_onefold(home: &Path, args: &[&str]) -> Output {
-    Command::new(onefold_bin())
-        .env_remove("ONEFOLD_HOME")
+fn onefold_cmd() -> Command {
+    let mut cmd = Command::new(onefold_bin());
+    cmd.env_remove("ONEFOLD_HOME")
         .env_remove("ONEFOLD_CONFIG_DIR")
         .env_remove("ONEFOLD_DATA_DIR")
         .env_remove("ONEFOLD_T3_STATE_DIR")
         .env_remove("CODEX_HOME")
-        .env_remove("CLAUDE_CONFIG_DIR")
+        .env_remove("CLAUDE_CONFIG_DIR");
+    cmd
+}
+
+fn run_onefold(home: &Path, args: &[&str]) -> Output {
+    onefold_cmd()
         .arg("--home")
         .arg(home)
         .args(args)
@@ -481,7 +486,7 @@ fn presence_gating_and_host_toml_serve_heterogeneous_machines_from_one_shared_re
     // Host A: headless Linux server with only Codex and Claude present, zero host.toml.
     let host_a = tmp.path().join("host-a");
     seed_runtime_dirs(&host_a, &[".codex", ".claude"]);
-    let apply_a = Command::new(onefold_bin())
+    let apply_a = onefold_cmd()
         .args(["--home", host_a.to_str().unwrap()])
         .args(["--config-dir", shared_repo.to_str().unwrap()])
         .args(["install", "--apply"])
@@ -494,7 +499,7 @@ fn presence_gating_and_host_toml_serve_heterogeneous_machines_from_one_shared_re
     assert!(!host_a.join(".config/opencode").exists());
     assert!(!host_a.join(".gemini").exists());
 
-    let doc_a = Command::new(onefold_bin())
+    let doc_a = onefold_cmd()
         .args(["--home", host_a.to_str().unwrap()])
         .args(["--config-dir", shared_repo.to_str().unwrap()])
         .args(["doctor", "--json"])
@@ -526,7 +531,7 @@ fn presence_gating_and_host_toml_serve_heterogeneous_machines_from_one_shared_re
     )
     .unwrap();
 
-    let apply_b = Command::new(onefold_bin())
+    let apply_b = onefold_cmd()
         .args(["--home", host_b.to_str().unwrap()])
         .args(["--config-dir", shared_repo.to_str().unwrap()])
         .args(["install", "--apply"])
@@ -539,7 +544,7 @@ fn presence_gating_and_host_toml_serve_heterogeneous_machines_from_one_shared_re
             .contains("work")
     );
 
-    let doc_b = Command::new(onefold_bin())
+    let doc_b = onefold_cmd()
         .args(["--home", host_b.to_str().unwrap()])
         .args(["--config-dir", shared_repo.to_str().unwrap()])
         .args(["doctor", "--json"])
@@ -560,7 +565,7 @@ fn presence_gating_and_host_toml_serve_heterogeneous_machines_from_one_shared_re
 
     // Overlay containing `host.toml` must fail closed.
     fs::write(work_overlay.join("host.toml"), "runtimes = [\"codex\"]\n").unwrap();
-    let bad_overlay = Command::new(onefold_bin())
+    let bad_overlay = onefold_cmd()
         .args(["--home", host_b.to_str().unwrap()])
         .args(["--config-dir", shared_repo.to_str().unwrap()])
         .args(["doctor", "--json"])
@@ -1132,11 +1137,7 @@ fn broken_pipe_exits_cleanly_without_aborting() {
     seed_all_runtime_dirs(home);
     assert!(run_onefold(home, &["init", "--examples"]).status.success());
 
-    let mut child = Command::new(onefold_bin())
-        .env_remove("ONEFOLD_HOME")
-        .env_remove("ONEFOLD_CONFIG_DIR")
-        .env_remove("ONEFOLD_DATA_DIR")
-        .env_remove("ONEFOLD_T3_STATE_DIR")
+    let mut child = onefold_cmd()
         .arg("--home")
         .arg(home)
         .args(["render", "--explain", "--json"])
@@ -1886,12 +1887,7 @@ fn cli_flag_conflicts_doctor_projections_env_warnings_and_why_skip_filtering() {
 
     let custom_codex = tmp.path().join("custom-codex-home");
     fs::create_dir_all(&custom_codex).unwrap();
-    let doc_env = Command::new(onefold_bin())
-        .env_remove("ONEFOLD_HOME")
-        .env_remove("ONEFOLD_CONFIG_DIR")
-        .env_remove("ONEFOLD_DATA_DIR")
-        .env_remove("ONEFOLD_T3_STATE_DIR")
-        .env_remove("CLAUDE_CONFIG_DIR")
+    let doc_env = onefold_cmd()
         .env("CODEX_HOME", &custom_codex)
         .arg("--home")
         .arg(home)

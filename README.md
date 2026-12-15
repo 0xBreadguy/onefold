@@ -35,8 +35,8 @@ And every install starts with a read-only preview (`--apply` is always opt-in):
 ```text
 onefold install (preview — pass --apply to write)
   runtime instruction files:
-    - [append] codex:       ~/.codex/AGENTS.md (1842 B), preserved 14 existing user lines [backup before first edit]
-    - [append] claude:      ~/.claude/CLAUDE.md (1842 B), preserved 22 existing user lines [backup before first edit]
+    - [append] codex:       ~/.codex/AGENTS.md (1842 B), preserved 14 existing user lines (0 modified/deleted) [backup before first edit]
+    - [append] claude:      ~/.claude/CLAUDE.md (1842 B), preserved 22 existing user lines (0 modified/deleted) [backup before first edit]
     - [create] antigravity: ~/.gemini/config/AGENTS.md (1842 / 24000 B Antigravity limit)
   skipped runtimes (not present or excluded on this host):
     - grok: excluded in host.toml
@@ -133,7 +133,7 @@ rm -f ~/.local/bin/onefold    # or: cargo uninstall onefold
 
 ```text
 ~/.config/onefold/
-├── onefold.toml            # enabled runtimes, flat overlays, T3 settings
+├── onefold.toml         # enabled runtimes, flat overlays, T3 settings
 ├── core.md              # Tier 1: always loaded on every turn (keep lean)
 └── modules/             # Tier 2: on-demand, triggered by `when:`
     ├── engineering.md   # single-file module
