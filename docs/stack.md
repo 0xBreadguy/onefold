@@ -1,0 +1,50 @@
+# The composable stack
+
+`kith` is intentionally **one puzzle piece**, not an all-in-one agent framework.
+
+Knowing what sits beside `kith` keeps your setup fast, debuggable, and under Antigravity's 24,000-byte rule cap—and stops you from accidentally stacking an overlapping harness that fights `kith` for `~/.claude/CLAUDE.md` and `~/.codex/AGENTS.md`.
+
+---
+
+## Where each layer belongs
+
+| Layer | What belongs here | What does **not** belong here | Example shape *(illustrative, not required)* |
+|---|---|---|---|
+| **Orchestrator** | Threads, worktrees, multi-model delegation, native MCP wiring | Personal prose or taste | [T3 Code](https://github.com/pingdotgg/t3code) |
+| **Personal judgment (`kith`)** | Slow-changing principles (`core.md`) & domain taste (`modules/` + `references/`) | Growing facts, session history, secrets, mechanical command bans | **`kith`** |
+| **Procedural skills** | Multi-step tool workflows & domain playbooks invoked by name | Always-loaded personality/principles | Skill managers (`npx skills` / `SKILL.md`) |
+| **Durable memory** | Fast-changing or growing facts, project history, searchable lessons retrieved via tools | Timeless operating principles | [Basic Memory](https://github.com/basicmachines-co/basic-memory) or a scoped memory MCP |
+| **Tool & credential gateway** | Remote APIs, OAuth/token vaults, per-action approvals | Instruction Markdown | MCP gateways (e.g., Executor) or native MCP servers |
+| **Deterministic guardrails** | Hard enforcement (blocking unsafe commands, bounding noisy output, formatting) | Subtle taste or prose guidance | Shell guards, runtime pre-tool hooks, linters |
+| **Project repo rules** | Codebase-specific architecture, build/test commands, invariants | Personal cross-repo preferences | Repo-local `AGENTS.md` / `CLAUDE.md` |
+
+---
+
+## Two rules of thumb
+
+### 1. Judgment (`kith`) vs. Memory (MCP memory server)
+- Put **stable personal judgment** in `kith`: how you review code, how you write, how you judge visual density, what you want checked before claiming done. It stays compact and changes slowly.
+- Put **accumulating facts and history** in a dedicated memory tool (such as Basic Memory or another scoped MCP memory server): project notes, debugging lessons, environment details, past decisions, and anything that grows week over week.
+- **Smell test:** If you are appending dated notes or project-specific facts to `core.md`, move them to a memory MCP—not `kith`.
+
+### 2. Guidance (`kith`) vs. Enforcement (hooks & shell guards)
+- Markdown instructions in `kith` **guide** judgment—they are probabilistic, not a security or mechanical boundary.
+- Deterministic rules—blocking destructive commands, rejecting piped exit-code masking, capping noisy command output, or enforcing formatting—belong in **runtime hooks, shell guards, or CI checks**, not inside `core.md`.
+
+---
+
+## `kith` modules vs. `SKILL.md` packages
+
+Both `kith` modules and `SKILL.md` packages load on demand, so it helps to draw a clean line:
+
+- **Use a `kith` module (`~/.config/kith/modules/`)** for *how you judge* a domain—taste, tradeoffs, before/after examples, and short `inline:` axioms that you want active across every runtime from one Git repo.
+- **Use a `SKILL.md` package (via a skill manager like `npx skills`)** for *how to execute* a repeatable multi-step workflow or third-party tool playbook (often shipped by a framework, CLI, or team alongside helper scripts).
+- **Avoid duplicating the same file in both places.** For example, this repo ships [skills/kith/SKILL.md](../skills/kith/SKILL.md) and also embeds it as `modules/kith.md` when you run `kith init --examples`—pick one or the other.
+
+---
+
+## Anti-patterns to avoid
+
+1. **Stacking an overlapping dotfile/harness manager on top of `kith`:** If you are looking for memory, skill syncing, or command guardrails, reach for a dedicated memory MCP, skill manager, or shell hook rather than a second tool that also rewrites `~/.claude/CLAUDE.md` or `~/.codex/AGENTS.md`.
+2. **Dumping session memory or secrets into `~/.config/kith/`:** Keep `~/.config/kith/` secret-free, portable, and small enough that Antigravity's 24,000-byte limit always has comfortable headroom.
+3. **Putting repo-specific build commands into `core.md`:** Repo architecture, test commands, and invariants belong in that repository's own `AGENTS.md` / `CLAUDE.md`.

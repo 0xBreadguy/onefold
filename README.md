@@ -9,12 +9,21 @@
 
 `kith` compiles your always-loaded principles (`core.md`) and on-demand judgment modules (`modules/`) into the global instruction files of Codex, Claude Code, OpenCode, Antigravity, and Grok Build—with explicit byte-budget visibility, zero clobbering of existing dotfiles, and real drift verification.
 
-## What kith owns (and doesn't)
+## How kith fits in a composable stack
 
-- **T3 Code owns:** threads, worktrees, provider orchestration, delegation, and native MCP wiring.
-- **MCP gateways & skill managers own:** remote MCP token vaulting/approvals (e.g., Executor) and procedural skill packages (`npx skills` / `SKILL.md`).
-- **Project repositories own:** codebase-specific architecture, commands, and repo rules.
-- **`kith` owns:** your portable personal judgment, operating principles, and taste—getting the right parts into the right runtime at the right time. `#![forbid(unsafe_code)]`, zero credentials, and zero edits to runtime auth/MCP configs.
+`kith` is deliberately one puzzle piece—it compiles your portable personal judgment (`#![forbid(unsafe_code)]`, zero credentials, zero edits to runtime auth/MCP configs) and stays out of every neighboring layer's way:
+
+| Layer | Owns | Example shape |
+|---|---|---|
+| **Orchestrator** | Threads, worktrees, delegation, native MCP wiring | T3 Code |
+| **Personal judgment** | Slow-changing principles (`core.md`) & domain taste (`modules/` + `references/`) | **`kith`** |
+| **Procedural skills** | Multi-step tool workflows & playbooks loaded by name | `npx skills` / `SKILL.md` |
+| **Durable memory** | Growing facts, session history, searchable project notes | Basic Memory / memory MCP |
+| **Tool & credential gateway** | Remote APIs, OAuth/token vaults, per-action approvals | Executor / MCP servers |
+| **Deterministic guardrails** | Hard command enforcement, output bounding, formatting | Shell guards, pre-tool hooks |
+| **Project repo rules** | Codebase-specific architecture, build/test commands | Repo `AGENTS.md` / `CLAUDE.md` |
+
+Two rules of thumb: **if it grows every week, put it in a memory MCP (not `core.md`); if it must be enforced mechanically, put it in a hook or shell guard (not Markdown prose).** See **[The composable stack](docs/stack.md)** for boundaries and anti-patterns.
 
 ## How it works: two loading tiers, one modular primitive
 
