@@ -10,7 +10,10 @@ use crate::fs_safe::{
     assert_safe_target, atomic_write, read_regular_optional, read_unix_mode,
     save_first_touch_backup, save_override_backup, with_writer_lock,
 };
-use crate::markers::{RemoveOutcome, SpliceAction, extract_block, remove_block, splice_block};
+use crate::markers::{
+    RemoveOutcome, SpliceAction, extract_block, has_always_apply_frontmatter,
+    remove_block_with_preamble, splice_block_with_preamble,
+};
 use crate::receipts::{AssetReceipt, BridgeLinkReceipt, ReceiptStore, TargetReceipt};
 use crate::render::{LayerDigest, RenderedBundle, normalize_newlines, sha256_hex};
 use crate::t3::{
@@ -765,11 +768,21 @@ pub fn plan_install(
             None => None,
         };
 
-        let outcome = splice_block(
+        let outcome = splice_block_with_preamble(
             existing_text.as_deref(),
             &rt_block.content,
+            target.runtime.default_preamble(),
             &target.instruction_path,
         )?;
+
+        if target.runtime == RuntimeKind::Cursor
+            && !has_always_apply_frontmatter(&outcome.new_content)
+        {
+            return Err(OnefoldError::install_conflict(
+                &target.instruction_path,
+                "existing Cursor rule file is missing `alwaysApply: true` YAML frontmatter; add it at the top of the file or remove the file before installing",
+            ));
+        }
 
         let key = ReceiptStore::target_key(&target.instruction_path);
         active_target_keys.insert(key.clone());
@@ -825,6 +838,13 @@ pub fn plan_install(
             && original_bytes.is_some()
             && outcome.action != SpliceAction::Unchanged;
 
+        let managed_bytes =
+            if target.runtime.default_preamble().is_some() && outcome.preserved_user_lines == 0 {
+                total_bytes
+            } else {
+                rt_block.content.len() + 1
+            };
+
         planned_targets.push(PlannedTargetWrite {
             runtime: target.runtime,
             path: target.instruction_path.clone(),
@@ -833,7 +853,7 @@ pub fn plan_install(
             existing_mode,
             new_content: outcome.new_content,
             block_sha256: rt_block.sha256.clone(),
-            managed_bytes: rt_block.content.len() + 1,
+            managed_bytes,
             preserved_user_lines: outcome.preserved_user_lines,
             total_bytes,
             needs_first_touch_backup,
@@ -954,7 +974,8 @@ pub fn plan_install(
             needs_override_backup = true;
         }
 
-        let action = match remove_block(&text, &path)? {
+        let action = match remove_block_with_preamble(&text, rec.runtime.default_preamble(), &path)?
+        {
             RemoveOutcome::NotPresent => TargetRetirementAction::DropReceiptOnly {
                 reason: "onefold managed block is already absent".into(),
             },
@@ -1234,14 +1255,27 @@ pub fn diff_install(
         };
 
         let Some(bytes) = original_bytes else {
-            let projected_bytes = rt_block.content.len() + 1;
+            let created_content = splice_block_with_preamble(
+                None,
+                &rt_block.content,
+                target.runtime.default_preamble(),
+                &target.instruction_path,
+            )
+            .map(|o| o.new_content)
+            .unwrap_or_else(|_| format!("{}\n", rt_block.content));
+            let projected_bytes = created_content.len();
             let cap_conflict = target.runtime == RuntimeKind::Antigravity
                 && projected_bytes > ANTIGRAVITY_RULE_BYTE_LIMIT;
             if cap_conflict {
                 has_conflicts = true;
             }
             has_changes = true;
-            let diff = unified_line_diff("", &rt_block.content, "(absent)", "compiled");
+            let diff = unified_line_diff(
+                "",
+                created_content.trim_end_matches('\n'),
+                "(absent)",
+                "compiled",
+            );
             rows.push(InstallDiffTarget {
                 runtime: target.runtime,
                 path: target.instruction_path.clone(),
@@ -1286,9 +1320,10 @@ pub fn diff_install(
             }
         };
 
-        let projected_cap_note = splice_block(
+        let projected_conflict_note = splice_block_with_preamble(
             Some(&text),
             &rt_block.content,
+            target.runtime.default_preamble(),
             &target.instruction_path,
         )
         .ok()
@@ -1300,11 +1335,18 @@ pub fn diff_install(
                     "projected file exceeds Antigravity {ANTIGRAVITY_RULE_BYTE_LIMIT} B limit ({} B)",
                     s.new_content.len()
                 ))
+            } else if target.runtime == RuntimeKind::Cursor
+                && !has_always_apply_frontmatter(&s.new_content)
+            {
+                Some(
+                    "existing Cursor rule file is missing `alwaysApply: true` YAML frontmatter; add it at the top of the file or remove the file before installing"
+                        .into(),
+                )
             } else {
                 None
             }
         });
-        if projected_cap_note.is_some() {
+        if projected_conflict_note.is_some() {
             has_conflicts = true;
         }
 
@@ -1313,13 +1355,14 @@ pub fn diff_install(
                 has_changes = true;
                 let diff =
                     unified_line_diff("", &rt_block.content, "(no onefold block)", "compiled");
-                let note = projected_cap_note.or_else(|| {
+                let has_projected_conflict = projected_conflict_note.is_some();
+                let note = projected_conflict_note.or_else(|| {
                     Some("existing user text outside onefold markers will be preserved".into())
                 });
                 rows.push(InstallDiffTarget {
                     runtime: target.runtime,
                     path: target.instruction_path.clone(),
-                    status: if note.as_deref().is_some_and(|n| n.contains("Antigravity")) {
+                    status: if has_projected_conflict {
                         "conflict"
                     } else {
                         "append"
@@ -1354,11 +1397,11 @@ pub fn diff_install(
                         }
                     }
                 };
-                if let Some(cap_note) = projected_cap_note {
+                if let Some(conflict_note) = projected_conflict_note {
                     status = "conflict";
                     note = Some(match note {
-                        Some(existing) => format!("{existing}; {cap_note}"),
-                        None => cap_note,
+                        Some(existing) => format!("{existing}; {conflict_note}"),
+                        None => conflict_note,
                     });
                 }
                 if conflict {
@@ -1504,7 +1547,11 @@ pub fn diff_install(
                                 ),
                             });
                         } else {
-                            let (status, note) = match remove_block(&text, &path) {
+                            let (status, note) = match remove_block_with_preamble(
+                                &text,
+                                rec.runtime.default_preamble(),
+                                &path,
+                            ) {
                                 Ok(RemoveOutcome::DeleteFile) => {
                                     if rec.runtime == RuntimeKind::Antigravity
                                         && diff_has_unowned_ag_bridge
@@ -2269,7 +2316,7 @@ pub fn uninstall(env: &OnefoldEnv, apply: bool, force: bool) -> Result<Uninstall
                     }
                     needs_override_backup = true;
                 }
-                match remove_block(&text, &path)? {
+                match remove_block_with_preamble(&text, rec.runtime.default_preamble(), &path)? {
                     RemoveOutcome::NotPresent => {}
                     RemoveOutcome::DeleteFile => {
                         if rec.runtime == RuntimeKind::Antigravity && has_unowned_ag_bridge {

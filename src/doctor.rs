@@ -6,9 +6,11 @@ use serde::Serialize;
 use crate::config::{ANTIGRAVITY_RULE_BYTE_LIMIT, LoadedConfig, RuntimeKind};
 use crate::env::OnefoldEnv;
 use crate::error::{CommandErrorDetail, OnefoldError, Result};
-use crate::fs_safe::{read_regular_optional, with_reader_lock};
+use crate::fs_safe::{
+    MAX_CONFIG_FILE_BYTES, read_regular_optional, read_regular_optional_bounded, with_reader_lock,
+};
 use crate::install::{hash_asset_bytes, path_within_root};
-use crate::markers::{extract_block, splice_block};
+use crate::markers::{extract_block, has_always_apply_frontmatter, splice_block};
 use crate::receipts::ReceiptStore;
 use crate::render::{LayerDigest, RenderedBundle, sha256_hex};
 use crate::t3::{AntigravityBridgeState, CodexShadowState};
@@ -351,6 +353,16 @@ fn run_doctor_unlocked(
                             ));
                             needs_review = true;
                         }
+                        let mut cursor_frontmatter_bad = false;
+                        if target.runtime == RuntimeKind::Cursor
+                            && !has_always_apply_frontmatter(&text)
+                        {
+                            findings.push(
+                                "Cursor rule frontmatter is missing `alwaysApply: true`; Cursor / Grok Build (`cursor-agent`) will not load this file globally".into(),
+                            );
+                            needs_review = true;
+                            cursor_frontmatter_bad = true;
+                        }
                         match extract_block(&text, &target.instruction_path) {
                             Err(err) => {
                                 findings.push(err.to_string());
@@ -389,8 +401,13 @@ fn run_doctor_unlocked(
                                         findings.push(
                                             "config or overlay changed since last install; run `onefold install --apply`".into(),
                                         );
-                                        TargetHealth::Outdated
+                                        if cursor_frontmatter_bad {
+                                            TargetHealth::Conflict
+                                        } else {
+                                            TargetHealth::Outdated
+                                        }
                                     }
+                                    Some(_) if cursor_frontmatter_bad => TargetHealth::Conflict,
                                     Some(_) => TargetHealth::Ok,
                                 }
                             }
@@ -415,12 +432,16 @@ fn run_doctor_unlocked(
         }
 
         let probe_binary_found = if probe {
-            let found = binary_on_path(target.runtime.probe_binary());
+            let candidates = target.runtime.probe_binaries();
+            let found = candidates.iter().any(|bin| binary_on_path(bin));
             if !found {
-                findings.push(format!(
-                    "runtime executable '{}' not found on PATH",
-                    target.runtime.probe_binary()
-                ));
+                let label = if candidates.len() == 1 {
+                    format!("'{}'", candidates[0])
+                } else {
+                    let quoted: Vec<String> = candidates.iter().map(|b| format!("'{b}'")).collect();
+                    format!("({})", quoted.join(" or "))
+                };
+                findings.push(format!("runtime executable {label} not found on PATH"));
                 needs_review = true;
             }
             Some(found)
@@ -673,6 +694,14 @@ fn run_doctor_unlocked(
         &loaded.effective_t3_state_dir,
         &mut warnings,
     );
+    check_runtime_env_override(
+        &target_plan.targets,
+        RuntimeKind::Grok,
+        "GROK_HOME",
+        &loaded.effective_t3_state_dir,
+        &mut warnings,
+    );
+    check_grok_compat_overlap(env, target_plan, &mut warnings);
 
     let next_action = if overall_ok {
         NextAction::None
@@ -747,6 +776,153 @@ fn check_runtime_env_override(
         target.instruction_path.display(),
         runtime.as_str()
     ));
+}
+
+#[derive(Debug, Clone, Copy)]
+struct GrokCompatCells {
+    claude_agents: bool,
+    cursor_rules: bool,
+}
+
+/// Detect when standalone `grok` CLI will load `onefold` multiple times (2x or 3x) because
+/// its default-on compatibility cells (`compat.claude.agents` for `~/.claude/CLAUDE.md` and
+/// `compat.cursor.rules` for `~/.cursor/rules/*.mdc`) overlap with `~/.grok/AGENTS.md` or
+/// with each other.
+fn check_grok_compat_overlap(
+    env: &OnefoldEnv,
+    target_plan: &TargetPlan,
+    warnings: &mut Vec<String>,
+) {
+    let grok_home = RuntimeKind::Grok.default_config_home(&env.home_dir);
+    let grok_active = target_plan
+        .targets
+        .iter()
+        .any(|t| t.runtime == RuntimeKind::Grok);
+    if !grok_active && !grok_home.is_dir() {
+        return;
+    }
+
+    let grok_config_path = grok_home.join("config.toml");
+    let compat = read_grok_compat_cells(&grok_config_path, &env.home_dir);
+
+    let grok_path = RuntimeKind::Grok.default_instruction_path(&env.home_dir);
+    let claude_path = RuntimeKind::Claude.default_instruction_path(&env.home_dir);
+    let cursor_path = RuntimeKind::Cursor.default_instruction_path(&env.home_dir);
+
+    let claude_active = target_plan
+        .targets
+        .iter()
+        .any(|t| t.runtime == RuntimeKind::Claude);
+    let cursor_active = target_plan
+        .targets
+        .iter()
+        .any(|t| t.runtime == RuntimeKind::Cursor);
+
+    let loads_grok = grok_active || file_has_onefold_block(&grok_path, &env.home_dir);
+    let loads_claude = compat.claude_agents
+        && (claude_active || file_has_onefold_block(&claude_path, &env.home_dir));
+    let loads_cursor = compat.cursor_rules
+        && (cursor_active || file_has_onefold_block(&cursor_path, &env.home_dir));
+
+    let count = usize::from(loads_grok) + usize::from(loads_claude) + usize::from(loads_cursor);
+    if count < 2 {
+        return;
+    }
+
+    let host_cfg = env.host_config_path();
+    let msg = match (loads_grok, loads_claude, loads_cursor) {
+        (true, true, true) => format!(
+            "standalone grok will load onefold 3x ({} via grok, {} via compat.claude.agents, {} via compat.cursor.rules); set `[compat.claude] agents = false` and `[compat.cursor] rules = false` in {} (or set `skip_runtimes = [\"grok\"]` in {} and disable one compat source in {})",
+            grok_path.display(),
+            claude_path.display(),
+            cursor_path.display(),
+            grok_config_path.display(),
+            host_cfg.display(),
+            grok_config_path.display(),
+        ),
+        (true, true, false) => format!(
+            "standalone grok will load onefold 2x ({} via grok, {} via compat.claude.agents); either add `skip_runtimes = [\"grok\"]` in {} (or remove \"grok\" from onefold.toml), or set `[compat.claude] agents = false` in {}",
+            grok_path.display(),
+            claude_path.display(),
+            host_cfg.display(),
+            grok_config_path.display(),
+        ),
+        (true, false, true) => format!(
+            "standalone grok will load onefold 2x ({} via grok, {} via compat.cursor.rules); either add `skip_runtimes = [\"grok\"]` in {} (or remove \"grok\" from onefold.toml), or set `[compat.cursor] rules = false` in {}",
+            grok_path.display(),
+            cursor_path.display(),
+            host_cfg.display(),
+            grok_config_path.display(),
+        ),
+        (false, true, true) => format!(
+            "standalone grok ({}) will load onefold 2x ({} via compat.claude.agents, {} via compat.cursor.rules); disable one in {} (e.g. `[compat.cursor] rules = false` or `[compat.claude] agents = false`)",
+            grok_home.display(),
+            claude_path.display(),
+            cursor_path.display(),
+            grok_config_path.display(),
+        ),
+        _ => return,
+    };
+    warnings.push(msg);
+}
+
+fn read_grok_compat_cells(config_path: &Path, home_dir: &Path) -> GrokCompatCells {
+    let mut cells = GrokCompatCells {
+        claude_agents: true,
+        cursor_rules: true,
+    };
+
+    if let Ok(Some(bytes)) =
+        read_regular_optional_bounded(config_path, home_dir, MAX_CONFIG_FILE_BYTES)
+        && let Ok(text) = String::from_utf8(bytes)
+        && let Ok(val) = toml::from_str::<toml::Value>(&text)
+        && let Some(compat) = val.get("compat").and_then(toml::Value::as_table)
+    {
+        if let Some(v) = compat
+            .get("claude")
+            .and_then(toml::Value::as_table)
+            .and_then(|t| t.get("agents"))
+            .and_then(toml::Value::as_bool)
+        {
+            cells.claude_agents = v;
+        }
+        if let Some(v) = compat
+            .get("cursor")
+            .and_then(toml::Value::as_table)
+            .and_then(|t| t.get("rules"))
+            .and_then(toml::Value::as_bool)
+        {
+            cells.cursor_rules = v;
+        }
+    }
+
+    if let Some(v) = parse_env_bool("GROK_CLAUDE_AGENTS_ENABLED") {
+        cells.claude_agents = v;
+    }
+    if let Some(v) = parse_env_bool("GROK_CURSOR_RULES_ENABLED") {
+        cells.cursor_rules = v;
+    }
+
+    cells
+}
+
+fn parse_env_bool(var: &str) -> Option<bool> {
+    let raw = std::env::var(var).ok()?;
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "1" | "true" | "yes" | "on" => Some(true),
+        "0" | "false" | "no" | "off" => Some(false),
+        _ => None,
+    }
+}
+
+fn file_has_onefold_block(path: &Path, home_dir: &Path) -> bool {
+    let Ok(Some(bytes)) = read_regular_optional(path, home_dir) else {
+        return false;
+    };
+    let Ok(text) = String::from_utf8(bytes) else {
+        return false;
+    };
+    extract_block(&text, path).ok().flatten().is_some()
 }
 
 fn check_asset(

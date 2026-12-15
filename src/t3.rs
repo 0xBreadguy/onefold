@@ -168,6 +168,7 @@ fn parse_provider_instance(id: &str, entry: &Value, home_dir: &Path) -> Option<T
         "claude" | "claudeAgent" | "claude-code" => RuntimeKind::Claude,
         "opencode" => RuntimeKind::Opencode,
         "antigravity" => RuntimeKind::Antigravity,
+        "cursor" => RuntimeKind::Cursor,
         "grok" => RuntimeKind::Grok,
         _ => return None,
     };

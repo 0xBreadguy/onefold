@@ -8,7 +8,7 @@ Use this guide to audit your current setup once, cut over without losing a byte,
 
 ## 1. Audit & sort into four buckets
 
-Inspect your existing global instruction files (`~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md`, `~/.gemini/config/AGENTS.md`, `~/.config/opencode/AGENTS.md`, `~/.grok/AGENTS.md`) and native `skills/` directories, then sort every piece using this rubric:
+Inspect your existing global instruction files (`~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md`, `~/.gemini/config/AGENTS.md`, `~/.config/opencode/AGENTS.md`, `~/.cursor/rules/onefold.mdc`, `~/.grok/AGENTS.md`) and native `skills/` directories, then sort every piece using this rubric:
 
 | Bucket | Destination | Put here | Examples |
 |---|---|---|---|

@@ -41,7 +41,7 @@ pub struct TargetPlan {
 ///
 /// Crucially:
 /// - `onefold` writes only to canonical shared runtime homes (`~/.codex`, `~/.claude`,
-///   `~/.config/opencode`, `~/.gemini/config`, `~/.grok`).
+///   `~/.config/opencode`, `~/.gemini/config`, `~/.cursor/rules/onefold.mdc`, `~/.grok`).
 /// - By default, runtimes are presence-gated: a runtime is targeted only if its
 ///   config home directory exists on this host or T3 discovery finds an enabled
 ///   provider instance / profile home for it. `onefold` never creates unused runtime
@@ -157,10 +157,15 @@ fn is_runtime_present(runtime: RuntimeKind, config_home: &Path, t3: Option<&T3Di
         return true;
     }
     if let Some(disc) = t3 {
-        if disc
-            .instances
-            .iter()
-            .any(|inst| inst.enabled && inst.runtime == runtime)
+        // T3 Code retired its legacy `grok` ACP adapter in favor of `cursor` (displayed as
+        // Grok Build), but older settings.json files often retain `"grok": {"enabled": true}`.
+        // Require `~/.grok/` on disk for opt-in standalone `grok` rather than letting a retired
+        // T3 settings entry recreate `~/.grok/`.
+        if runtime != RuntimeKind::Grok
+            && disc
+                .instances
+                .iter()
+                .any(|inst| inst.enabled && inst.runtime == runtime)
         {
             return true;
         }
