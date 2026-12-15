@@ -1,9 +1,13 @@
+use std::borrow::Cow;
+
 use crate::config::RuntimeKind;
+
+const SKILL_SOURCE: &str = include_str!("../skills/kith/SKILL.md");
 
 pub struct StarterBundle {
     pub manifest_toml: String,
     pub core_md: &'static str,
-    pub example_files: Vec<(&'static str, &'static str)>,
+    pub example_files: Vec<(&'static str, Cow<'static, str>)>,
 }
 
 pub fn build_starter(
@@ -34,13 +38,17 @@ link_antigravity = {link_antigravity}
 
     let example_files = if include_examples {
         vec![
-            ("modules/engineering.md", EXAMPLE_ENGINEERING),
-            ("modules/writing.md", EXAMPLE_WRITING),
-            ("modules/visual/module.md", EXAMPLE_VISUAL_MODULE),
+            ("modules/engineering.md", Cow::Borrowed(EXAMPLE_ENGINEERING)),
+            ("modules/writing.md", Cow::Borrowed(EXAMPLE_WRITING)),
+            (
+                "modules/visual/module.md",
+                Cow::Borrowed(EXAMPLE_VISUAL_MODULE),
+            ),
             (
                 "modules/visual/references/examples.md",
-                EXAMPLE_VISUAL_REFERENCES,
+                Cow::Borrowed(EXAMPLE_VISUAL_REFERENCES),
             ),
+            ("modules/kith.md", Cow::Owned(build_kith_operator_module())),
         ]
     } else {
         Vec::new()
@@ -50,6 +58,30 @@ link_antigravity = {link_antigravity}
         manifest_toml,
         core_md: NEUTRAL_CORE,
         example_files,
+    }
+}
+
+fn build_kith_operator_module() -> String {
+    let body = strip_leading_frontmatter(SKILL_SOURCE).trim_start_matches('\n');
+    format!(
+        "---\nwhen: Inspecting, updating, diffing, or auditing the user's persistent kith instructions, taste modules, or multi-machine setup\ninline: Edit shared rules in ~/.config/kith/ and host overrides in ~/.local/share/kith/host.toml; run `kith install --diff` before `--apply` and verify with `kith doctor --json`.\n---\n\n{body}"
+    )
+}
+
+fn strip_leading_frontmatter(raw: &str) -> &str {
+    let normalized = raw.strip_prefix('\u{feff}').unwrap_or(raw);
+    let Some(rest) = normalized
+        .strip_prefix("---\r\n")
+        .or_else(|| normalized.strip_prefix("---\n"))
+    else {
+        return normalized;
+    };
+    if let Some(idx) = rest.find("\n---\n") {
+        &rest[idx + 5..]
+    } else if let Some(idx) = rest.find("\r\n---\r\n") {
+        &rest[idx + 7..]
+    } else {
+        normalized
     }
 }
 

@@ -84,6 +84,15 @@ pub fn assert_safe_target(target: &Path, root: &Path) -> Result<()> {
         )));
     }
 
+    if let Ok(meta) = fs::symlink_metadata(root)
+        && meta.file_type().is_symlink()
+    {
+        return Err(KithError::UnsafePath(format!(
+            "refusing symlink allowed root: {}",
+            root.display()
+        )));
+    }
+
     let root_canon = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
     let rel = target
         .strip_prefix(root)

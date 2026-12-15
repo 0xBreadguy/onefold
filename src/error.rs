@@ -1,4 +1,5 @@
-use std::path::PathBuf;
+use serde::Serialize;
+use std::path::{Path, PathBuf};
 use thiserror::Error;
 
 pub type Result<T> = std::result::Result<T, KithError>;
@@ -52,6 +53,50 @@ pub enum KithError {
     },
 }
 
+#[derive(Debug, Clone, Serialize)]
+pub struct CommandErrorDetail {
+    pub kind: String,
+    pub message: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub path: Option<PathBuf>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hint: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct CommandErrorReport {
+    pub report_schema: u32,
+    pub command: String,
+    pub kith_version: String,
+    pub os: String,
+    pub ok: bool,
+    pub error: CommandErrorDetail,
+}
+
+impl CommandErrorReport {
+    pub fn from_error(command: &str, err: &KithError) -> Self {
+        Self {
+            report_schema: 1,
+            command: command.to_string(),
+            kith_version: env!("CARGO_PKG_VERSION").to_string(),
+            os: std::env::consts::OS.to_string(),
+            ok: false,
+            error: CommandErrorDetail::from_error(err),
+        }
+    }
+}
+
+impl CommandErrorDetail {
+    pub fn from_error(err: &KithError) -> Self {
+        Self {
+            kind: err.kind_slug().to_string(),
+            message: err.to_string(),
+            path: err.path().map(Path::to_path_buf),
+            hint: err.hint(),
+        }
+    }
+}
+
 impl KithError {
     pub fn io(path: impl Into<PathBuf>, source: std::io::Error) -> Self {
         Self::Io {
@@ -72,6 +117,45 @@ impl KithError {
             Self::Io { .. } => "io",
             Self::Toml { .. } => "toml",
             Self::Json { .. } => "json",
+        }
+    }
+
+    pub fn path(&self) -> Option<&Path> {
+        match self {
+            Self::MarkerConflict { path, .. }
+            | Self::OwnershipConflict { path, .. }
+            | Self::AntigravityCapExceeded { path, .. }
+            | Self::Io { path, .. }
+            | Self::Toml { path, .. }
+            | Self::Json { path, .. } => Some(path.as_path()),
+            Self::LockHeld(path) => Some(path.as_path()),
+            Self::Config(_) | Self::Overlay(_) | Self::UnsafePath(_) => None,
+        }
+    }
+
+    pub fn hint(&self) -> Option<String> {
+        match self {
+            Self::AntigravityCapExceeded { bytes, limit, .. } => Some(format!(
+                "Exceeds Antigravity limit by {} bytes. Run `kith render --explain --runtime antigravity` to see managed vs. unmanaged byte counts, then trim core.md or move detail into modules/.",
+                bytes.saturating_sub(*limit)
+            )),
+            Self::LockHeld(_) => Some(
+                "Another kith process is writing state; wait for it to finish and retry.".into(),
+            ),
+            Self::UnsafePath(_) => Some(
+                "kith refuses symlinks and paths outside allowed roots. If you use Stow or chezmoi, track ~/.config/kith/ instead of symlinking runtime instruction files.".into(),
+            ),
+            Self::OwnershipConflict { .. } => Some(
+                "Inspect differences with `kith install --diff` before deciding whether to pass --adopt or --force.".into(),
+            ),
+            Self::MarkerConflict { .. } => Some(
+                "Repair or remove the unpaired <!-- kith:begin --> / <!-- kith:end --> markers in the target file, then rerun `kith doctor`.".into(),
+            ),
+            Self::Config(_)
+            | Self::Overlay(_)
+            | Self::Io { .. }
+            | Self::Toml { .. }
+            | Self::Json { .. } => None,
         }
     }
 }

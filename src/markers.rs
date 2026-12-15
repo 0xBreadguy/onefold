@@ -1,9 +1,12 @@
 use std::path::Path;
 
+use serde::Serialize;
+
 use crate::error::{KithError, Result};
 use crate::render::{MARKER_BEGIN, MARKER_END, normalize_newlines, sha256_hex};
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum SpliceAction {
     Create,
     Append,
