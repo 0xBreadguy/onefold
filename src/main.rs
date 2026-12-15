@@ -16,7 +16,10 @@ use kith::init::run_init;
 use kith::install::{UninstallReport, apply_install, diff_install, plan_install, uninstall};
 use kith::receipts::{BridgeLinkReceipt, ReceiptStore};
 use kith::render::render_bundle;
-use kith::t3::{BridgeAction, BridgeActionOutcome, link_antigravity_bridges};
+use kith::t3::{
+    BridgeAction, BridgeActionOutcome, link_antigravity_bridges,
+    link_antigravity_bridges_incremental,
+};
 use kith::targets::resolve_targets;
 use kith::why::run_why;
 
@@ -24,7 +27,7 @@ use kith::why::run_why;
 #[command(
     name = "kith",
     version,
-    about = "Portable context compiler for T3 Code runtimes"
+    about = "Portable context compiler for coding agents (standalone or with T3 Code)"
 )]
 struct Cli {
     /// Override home directory (defaults to $HOME / $KITH_HOME).
@@ -146,7 +149,7 @@ struct InstallArgs {
     apply: bool,
 
     /// Show a read-only line diff between each on-disk managed block and the compiled block (including tampered blocks).
-    #[arg(long)]
+    #[arg(long, conflicts_with_all = ["apply", "unattended"])]
     diff: bool,
 
     /// Adopt an existing unmanaged or externally edited kith block.
@@ -154,7 +157,7 @@ struct InstallArgs {
     adopt: bool,
 
     /// Non-interactive automation mode (requires --apply; refuses --adopt and any target/asset retirements).
-    #[arg(long)]
+    #[arg(long, requires = "apply", conflicts_with = "adopt")]
     unattended: bool,
 
     /// Additional content-only overlay directory (may be passed multiple times).
@@ -358,15 +361,6 @@ fn run(cli: Cli) -> kith::error::Result<ExitCode> {
             Ok(ExitCode::SUCCESS)
         }
         Commands::Install(args) => {
-            if args.diff && (args.apply || args.unattended) {
-                return Err(KithError::Config(
-                    "--diff is read-only and cannot be combined with --apply or --unattended"
-                        .into(),
-                ));
-            }
-            if args.unattended && !args.apply {
-                return Err(KithError::Config("--unattended requires --apply".into()));
-            }
             let loaded = LoadedConfig::load(&env, &args.overlays)?;
             let bundle = render_bundle(&env, &loaded)?;
             let target_plan = resolve_targets(&env, &loaded);
@@ -490,25 +484,20 @@ fn run(cli: Cli) -> kith::error::Result<ExitCode> {
                 };
                 let actions = if apply {
                     with_writer_lock(&env.lock_path(), &env.data_dir, || {
-                        let actions = link_antigravity_bridges(&env, &state_dir, true, true)?;
-                        let mut receipts = ReceiptStore::load(&env.receipts_path())?;
-                        let mut recorded = false;
-                        for a in &actions {
-                            if a.outcome == BridgeActionOutcome::Linked {
-                                receipts.bridge_links.insert(
-                                    ReceiptStore::target_key(&a.link_path),
-                                    BridgeLinkReceipt {
-                                        target: a.target_path.clone(),
-                                        state_dir: state_dir.clone(),
-                                    },
-                                );
-                                recorded = true;
-                            }
-                        }
-                        if recorded {
-                            receipts.save(&env.receipts_path())?;
-                        }
-                        Ok(actions)
+                        // Validate receipts BEFORE mutating the filesystem so a newer or malformed
+                        // receipt file never leaves untracked symlinks behind.
+                        let receipts_path = env.receipts_path();
+                        let mut receipts = ReceiptStore::load(&receipts_path)?;
+                        link_antigravity_bridges_incremental(&env, &state_dir, true, true, |a| {
+                            receipts.bridge_links.insert(
+                                ReceiptStore::target_key(&a.link_path),
+                                BridgeLinkReceipt {
+                                    target: a.target_path.clone(),
+                                    state_dir: state_dir.clone(),
+                                },
+                            );
+                            receipts.save(&receipts_path)
+                        })
                     })?
                 } else {
                     link_antigravity_bridges(&env, &state_dir, false, true)?

@@ -4,11 +4,16 @@ use std::path::{Path, PathBuf};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
-use crate::config::{ANTIGRAVITY_RULE_BYTE_LIMIT, LoadedConfig, RuntimeKind, validate_module_id};
+use crate::config::{
+    ANTIGRAVITY_RULE_BYTE_LIMIT, LoadedConfig, RuntimeKind, validate_module_id,
+    validate_portable_path_component,
+};
 use crate::env::KithEnv;
 use crate::error::{KithError, Result};
 use crate::frontmatter::parse_module_markdown;
-use crate::fs_safe::read_regular_optional;
+use crate::fs_safe::{
+    MAX_CONFIG_FILE_BYTES, read_bounded_bytes, read_bounded_string, read_regular_optional,
+};
 use crate::markers::{extract_block, splice_block};
 use crate::targets::{SkippedRuntime, TargetPlan};
 
@@ -512,11 +517,11 @@ pub fn render_bundle(env: &KithEnv, loaded: &LoadedConfig) -> Result<RenderedBun
 
     let mut core_fragments = Vec::new();
     let mut module_map: BTreeMap<String, ResolvedModule> = BTreeMap::new();
+    let mut folded_module_ids: BTreeMap<String, String> = BTreeMap::new();
     let mut input_hasher = Sha256::new();
     let mut warnings = loaded.warnings.clone();
 
-    let manifest_bytes = std::fs::read(&loaded.manifest_path)
-        .map_err(|e| KithError::io(&loaded.manifest_path, e))?;
+    let manifest_bytes = read_bounded_bytes(&loaded.manifest_path, MAX_CONFIG_FILE_BYTES)?;
     let normalized_manifest = normalize_newlines_bytes(&manifest_bytes);
     input_hasher.update(b"manifest\0");
     input_hasher.update(normalized_manifest.as_bytes());
@@ -573,6 +578,22 @@ pub fn render_bundle(env: &KithEnv, loaded: &LoadedConfig) -> Result<RenderedBun
                 layer_hasher.update(b"\0");
             }
 
+            let folded = module.id.to_ascii_lowercase();
+            if let Some(prev_id) = folded_module_ids.get(&folded)
+                && prev_id != &module.id
+            {
+                let prev = &module_map[prev_id];
+                return Err(KithError::Overlay(format!(
+                    "case-colliding module '{}' in layer '{}' ({}) conflicts with '{}' in layer '{}' ({}); use matching casing so installs stay portable across macOS and Windows",
+                    module.id,
+                    label,
+                    module.source_path.display(),
+                    prev.id,
+                    prev.layer_label,
+                    prev.source_path.display()
+                )));
+            }
+
             if let Some(existing) = module_map.get(&module.id)
                 && !*allow_override
             {
@@ -586,6 +607,7 @@ pub fn render_bundle(env: &KithEnv, loaded: &LoadedConfig) -> Result<RenderedBun
                 )));
             }
             // Whole-module replacement: replacing by id swaps both `module.md` and `references/`.
+            folded_module_ids.insert(folded, module.id.clone());
             module_map.insert(module.id.clone(), module);
         }
 
@@ -737,7 +759,7 @@ fn read_optional_core(root: &Path, layer_label: &str) -> Result<Option<CoreFragm
             path.display()
         )));
     }
-    let raw = std::fs::read_to_string(&path).map_err(|e| KithError::io(&path, e))?;
+    let raw = read_bounded_string(&path, MAX_CONFIG_FILE_BYTES)?;
     let content = normalize_markdown(&raw);
     assert_no_conflict_markers(&content, &path)?;
     if content.contains(MARKER_BEGIN) || content.contains(MARKER_END) {
@@ -778,7 +800,7 @@ fn collect_layer_modules(
     }
     entries.sort();
 
-    let mut seen_ids: BTreeMap<String, PathBuf> = BTreeMap::new();
+    let mut seen_ids: BTreeMap<String, (String, PathBuf)> = BTreeMap::new();
     let mut out = Vec::new();
 
     for path in entries {
@@ -791,16 +813,26 @@ fn collect_layer_modules(
                 KithError::Config(format!("invalid UTF-8 filename: {}", path.display()))
             })?;
             validate_module_id(stem)?;
-            if let Some(prev) = seen_ids.insert(stem.to_string(), path.clone()) {
+            let folded = stem.to_ascii_lowercase();
+            if let Some((prev_id, prev_path)) =
+                seen_ids.insert(folded, (stem.to_string(), path.clone()))
+            {
+                let kind = if prev_id == stem {
+                    format!("ambiguous module '{stem}'")
+                } else {
+                    format!(
+                        "case-colliding module '{stem}' (conflicts with '{prev_id}' on case-insensitive filesystems)"
+                    )
+                };
                 return Err(KithError::Config(format!(
-                    "ambiguous module '{stem}' in {}: both {} and {} exist",
+                    "{kind} in {}: both {} and {} exist",
                     layer_label,
-                    prev.display(),
+                    prev_path.display(),
                     path.display()
                 )));
             }
 
-            let raw = std::fs::read_to_string(&path).map_err(|e| KithError::io(&path, e))?;
+            let raw = read_bounded_string(&path, MAX_CONFIG_FILE_BYTES)?;
             let normalized = normalize_markdown(&raw);
             assert_no_conflict_markers(&normalized, &path)?;
             let parsed = parse_module_markdown(&normalized, &path)?;
@@ -831,11 +863,21 @@ fn collect_layer_modules(
                 KithError::Config(format!("invalid UTF-8 folder name: {}", path.display()))
             })?;
             validate_module_id(id)?;
-            if let Some(prev) = seen_ids.insert(id.to_string(), path.clone()) {
+            let folded = id.to_ascii_lowercase();
+            if let Some((prev_id, prev_path)) =
+                seen_ids.insert(folded, (id.to_string(), path.clone()))
+            {
+                let kind = if prev_id == id {
+                    format!("ambiguous module '{id}'")
+                } else {
+                    format!(
+                        "case-colliding module '{id}' (conflicts with '{prev_id}' on case-insensitive filesystems)"
+                    )
+                };
                 return Err(KithError::Config(format!(
-                    "ambiguous module '{id}' in {}: both {} and {} exist",
+                    "{kind} in {}: both {} and {} exist",
                     layer_label,
-                    prev.display(),
+                    prev_path.display(),
                     path.display()
                 )));
             }
@@ -850,8 +892,7 @@ fn collect_layer_modules(
             }
             ensure_inside_root(&module_file, root)?;
 
-            let raw = std::fs::read_to_string(&module_file)
-                .map_err(|e| KithError::io(&module_file, e))?;
+            let raw = read_bounded_string(&module_file, MAX_CONFIG_FILE_BYTES)?;
             let normalized = normalize_markdown(&raw);
             assert_no_conflict_markers(&normalized, &module_file)?;
             let parsed = parse_module_markdown(&normalized, &module_file)?;
@@ -913,7 +954,7 @@ fn collect_layer_modules(
 
 struct ReferenceWalkState {
     visited_dirs: BTreeSet<PathBuf>,
-    seen_rel_paths: BTreeSet<String>,
+    seen_rel_paths_folded: BTreeMap<String, String>,
     file_count: usize,
     total_bytes: u64,
 }
@@ -927,7 +968,7 @@ impl ReferenceWalkState {
         visited_dirs.insert(canon);
         Ok(Self {
             visited_dirs,
-            seen_rel_paths: BTreeSet::new(),
+            seen_rel_paths_folded: BTreeMap::new(),
             file_count: 0,
             total_bytes: 0,
         })
@@ -1013,17 +1054,30 @@ fn collect_references(
                         path.display()
                     )));
                 };
+                validate_portable_path_component(s, "reference path component")?;
                 parts.push(s.to_owned());
             }
             let rel_slash = parts.join("/");
-            if !state.seen_rel_paths.insert(rel_slash.clone()) {
-                return Err(KithError::Config(format!(
-                    "duplicate reference key '{rel_slash}' under {}",
-                    base_refs_dir.display()
-                )));
+            let rel_folded = rel_slash.to_ascii_lowercase();
+            if let Some(prev) = state
+                .seen_rel_paths_folded
+                .insert(rel_folded, rel_slash.clone())
+            {
+                let msg = if prev == rel_slash {
+                    format!(
+                        "duplicate reference key '{rel_slash}' under {}",
+                        base_refs_dir.display()
+                    )
+                } else {
+                    format!(
+                        "case-colliding reference paths '{rel_slash}' and '{prev}' under {} (not portable across macOS and Windows)",
+                        base_refs_dir.display()
+                    )
+                };
+                return Err(KithError::Config(msg));
             }
             let install_path = install_refs_root.join(rel);
-            let raw_bytes = std::fs::read(&path).map_err(|e| KithError::io(&path, e))?;
+            let raw_bytes = read_bounded_bytes(&path, MAX_REF_FILE_BYTES)?;
 
             let (canonical_bytes, is_binary) = match std::str::from_utf8(&raw_bytes) {
                 Ok(text) if !raw_bytes.contains(&0) => {

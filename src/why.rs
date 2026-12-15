@@ -192,6 +192,21 @@ impl WhyReport {
             }
         }
 
+        if !self.skipped_runtimes.is_empty() {
+            let omitted: Vec<String> = self
+                .skipped_runtimes
+                .iter()
+                .filter(|s| !self.runtimes.iter().any(|r| r.runtime == s.runtime))
+                .map(|s| format!("{} ({})", s.runtime.as_str(), s.reason))
+                .collect();
+            if !omitted.is_empty() {
+                out.push_str(&format!(
+                    "\nskipped on this host: {} (pass --runtime <name> to inspect anyway)\n",
+                    omitted.join(", ")
+                ));
+            }
+        }
+
         if !self.warnings.is_empty() {
             out.push_str("\nwarnings:\n");
             for w in &self.warnings {
@@ -221,6 +236,9 @@ pub fn run_why(
     let mut overall_ok = true;
     for row in budget_rows {
         let active_on_host = active_runtimes.contains(&row.runtime);
+        if runtime_filter.is_none() && !active_runtimes.is_empty() && !active_on_host {
+            continue;
+        }
         let mut always_loaded_inlines = Vec::new();
         let mut matched_modules = Vec::new();
         let mut other_discoverable_modules = Vec::new();

@@ -5,7 +5,10 @@ use serde::Serialize;
 use crate::config::RuntimeKind;
 use crate::env::KithEnv;
 use crate::error::{KithError, Result};
-use crate::fs_safe::{atomic_write, save_first_touch_backup};
+use crate::fs_safe::{
+    assert_safe_target, atomic_write, read_regular_optional, save_first_touch_backup,
+    with_writer_lock,
+};
 use crate::markers::{RemoveOutcome, extract_block, remove_block};
 use crate::presets::build_starter;
 use crate::render::normalize_markdown;
@@ -156,18 +159,59 @@ pub fn run_init(
     link_antigravity: bool,
     force: bool,
 ) -> Result<InitReport> {
+    with_writer_lock(&env.lock_path(), &env.data_dir, || {
+        run_init_locked(
+            env,
+            include_examples,
+            import_runtime,
+            link_antigravity,
+            force,
+        )
+    })
+}
+
+fn run_init_locked(
+    env: &KithEnv,
+    include_examples: bool,
+    import_runtime: Option<RuntimeKind>,
+    link_antigravity: bool,
+    force: bool,
+) -> Result<InitReport> {
+    if env.config_dir.starts_with(&env.home_dir) {
+        assert_safe_target(&env.config_dir, &env.home_dir)?;
+    } else if let Ok(meta) = std::fs::symlink_metadata(&env.config_dir)
+        && meta.file_type().is_symlink()
+    {
+        return Err(KithError::UnsafePath(format!(
+            "refusing symlink config root: {}",
+            env.config_dir.display()
+        )));
+    }
+
     let starter = build_starter(RuntimeKind::ALL, link_antigravity, include_examples);
 
     let manifest_path = env.config_dir.join("kith.toml");
     let core_path = env.config_dir.join("core.md");
+    let modules_dir = env.config_dir.join("modules");
+    let gitattributes_path = env.config_dir.join(".gitattributes");
+
+    assert_safe_target(&manifest_path, &env.config_dir)?;
+    assert_safe_target(&core_path, &env.config_dir)?;
+    assert_safe_target(&modules_dir, &env.config_dir)?;
+    assert_safe_target(&gitattributes_path, &env.config_dir)?;
+    for (rel, _) in &starter.example_files {
+        let dest = env.config_dir.join(rel);
+        assert_safe_target(&dest, &env.config_dir)?;
+    }
+
     if !force {
-        if manifest_path.exists() {
+        if std::fs::symlink_metadata(&manifest_path).is_ok() {
             return Err(KithError::Config(format!(
                 "config already exists at {} (pass --force to re-initialize; existing files will be backed up first)",
                 manifest_path.display()
             )));
         }
-        if core_path.exists() {
+        if std::fs::symlink_metadata(&core_path).is_ok() {
             return Err(KithError::Config(format!(
                 "core.md already exists at {} (pass --force to overwrite; existing files will be backed up first)",
                 core_path.display()
@@ -175,7 +219,7 @@ pub fn run_init(
         }
         for (rel, _) in &starter.example_files {
             let dest = env.config_dir.join(rel);
-            if dest.exists() {
+            if std::fs::symlink_metadata(&dest).is_ok() {
                 return Err(KithError::Config(format!(
                     "starter example destination already exists at {} (pass --force to overwrite; existing files will be backed up first)",
                     dest.display()
@@ -190,13 +234,18 @@ pub fn run_init(
     let mut imported_core: Option<(RuntimeKind, PathBuf, String)> = None;
     if let Some(rt) = import_runtime {
         let src_path = rt.default_instruction_path(&env.home_dir);
-        if !src_path.is_file() {
+        let Some(raw_bytes) = read_regular_optional(&src_path, &env.home_dir)? else {
             return Err(KithError::Config(format!(
                 "cannot --import {rt}: file does not exist at {}",
                 src_path.display()
             )));
-        }
-        let raw = std::fs::read_to_string(&src_path).map_err(|e| KithError::io(&src_path, e))?;
+        };
+        let raw = String::from_utf8(raw_bytes).map_err(|_| {
+            KithError::Config(format!(
+                "cannot --import {rt}: {} is not valid UTF-8",
+                src_path.display()
+            ))
+        })?;
         let cleaned = match remove_block(&raw, &src_path)? {
             RemoveOutcome::NotPresent => normalize_markdown(&raw),
             RemoveOutcome::DeleteFile => String::new(),
@@ -213,9 +262,7 @@ pub fn run_init(
 
     let mut backed_up_files = Vec::new();
     if force {
-        if manifest_path.is_file() {
-            let existing =
-                std::fs::read(&manifest_path).map_err(|e| KithError::io(&manifest_path, e))?;
+        if let Some(existing) = read_regular_optional(&manifest_path, &env.config_dir)? {
             backed_up_files.push(save_first_touch_backup(
                 &env.backups_dir(),
                 "kith",
@@ -223,9 +270,7 @@ pub fn run_init(
                 &existing,
             )?);
         }
-        if core_path.is_file() {
-            let existing_core =
-                std::fs::read(&core_path).map_err(|e| KithError::io(&core_path, e))?;
+        if let Some(existing_core) = read_regular_optional(&core_path, &env.config_dir)? {
             backed_up_files.push(save_first_touch_backup(
                 &env.backups_dir(),
                 "kith",
@@ -235,8 +280,7 @@ pub fn run_init(
         }
         for (rel, _) in &starter.example_files {
             let dest = env.config_dir.join(rel);
-            if dest.is_file() {
-                let existing = std::fs::read(&dest).map_err(|e| KithError::io(&dest, e))?;
+            if let Some(existing) = read_regular_optional(&dest, &env.config_dir)? {
                 let slug_name = rel.replace('/', "_");
                 backed_up_files.push(save_first_touch_backup(
                     &env.backups_dir(),
@@ -248,27 +292,30 @@ pub fn run_init(
         }
     }
 
+    assert_safe_target(&manifest_path, &env.config_dir)?;
     atomic_write(&manifest_path, starter.manifest_toml.as_bytes(), 0o600)?;
 
     let core_content = imported_core
         .as_ref()
         .map(|(_, _, text)| text.as_str())
         .unwrap_or(starter.core_md);
+    assert_safe_target(&core_path, &env.config_dir)?;
     atomic_write(&core_path, core_content.as_bytes(), 0o600)?;
 
-    std::fs::create_dir_all(env.config_dir.join("modules"))
-        .map_err(|e| KithError::io(env.config_dir.join("modules"), e))?;
+    assert_safe_target(&modules_dir, &env.config_dir)?;
+    std::fs::create_dir_all(&modules_dir).map_err(|e| KithError::io(&modules_dir, e))?;
 
     // Write a portable `.gitattributes` if absent so cross-OS Git clones preserve LF
     // line endings for Markdown/TOML and never mangle binary visual references.
-    let gitattributes_path = env.config_dir.join(".gitattributes");
-    if !gitattributes_path.exists() {
+    if std::fs::symlink_metadata(&gitattributes_path).is_err() {
+        assert_safe_target(&gitattributes_path, &env.config_dir)?;
         atomic_write(&gitattributes_path, DEFAULT_GITATTRIBUTES.as_bytes(), 0o600)?;
     }
 
     let mut examples_created = Vec::new();
     for (rel, content) in starter.example_files {
         let dest = env.config_dir.join(rel);
+        assert_safe_target(&dest, &env.config_dir)?;
         atomic_write(&dest, content.as_bytes(), 0o600)?;
         examples_created.push(rel.to_string());
     }
@@ -302,9 +349,8 @@ pub fn scan_existing_runtime_files(env: &KithEnv) -> Vec<DiscoveredInstructionFi
     let mut found = Vec::new();
     for &rt in RuntimeKind::ALL {
         let path = rt.default_instruction_path(&env.home_dir);
-        if let Ok(meta) = std::fs::symlink_metadata(&path)
-            && meta.is_file()
-            && let Ok(text) = std::fs::read_to_string(&path)
+        if let Ok(Some(bytes)) = read_regular_optional(&path, &env.home_dir)
+            && let Ok(text) = String::from_utf8(bytes)
         {
             let has_kith_block = extract_block(&text, &path).ok().flatten().is_some();
             found.push(DiscoveredInstructionFile {

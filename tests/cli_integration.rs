@@ -14,6 +14,8 @@ fn run_kith(home: &Path, args: &[&str]) -> Output {
         .env_remove("KITH_CONFIG_DIR")
         .env_remove("KITH_DATA_DIR")
         .env_remove("KITH_T3_STATE_DIR")
+        .env_remove("CODEX_HOME")
+        .env_remove("CLAUDE_CONFIG_DIR")
         .arg("--home")
         .arg(home)
         .args(args)
@@ -1595,4 +1597,332 @@ fn unix_file_mode_crlf_preservation_and_doctor_shape_swap_check() {
         .find(|a| a["key"] == "writing")
         .unwrap();
     assert_eq!(writing_row["health"], "conflict");
+}
+
+#[cfg(unix)]
+#[test]
+fn bridge_lifecycle_prevalidates_receipts_cleans_on_retirement_and_preserves_modified_relative_links()
+ {
+    use std::os::unix::fs::symlink;
+
+    let tmp = TempDir::new().unwrap();
+    let home = tmp.path();
+    seed_runtime_dirs(home, &[".codex", ".gemini/config"]);
+    let ag_profile = home.join(".t3/userdata/providers/antigravity/prof-1/config");
+    fs::create_dir_all(&ag_profile).unwrap();
+
+    assert!(
+        run_kith(home, &["init", "--link-antigravity"])
+            .status
+            .success()
+    );
+    assert!(run_kith(home, &["install", "--apply"]).status.success());
+
+    let ag_shared = home.join(".gemini/config/AGENTS.md");
+    let ag_link = ag_profile.join("AGENTS.md");
+    assert!(ag_shared.is_file());
+    assert!(
+        fs::symlink_metadata(&ag_link)
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
+
+    // 1. Retiring Antigravity via host.toml cleans up owned bridge symlink AND removes shared file.
+    let host_toml = home.join(".local/share/kith/host.toml");
+    fs::write(
+        &host_toml,
+        "schema = 1\nskip_runtimes = [\"antigravity\"]\n",
+    )
+    .unwrap();
+
+    let diff_out = run_kith(home, &["install", "--diff", "--json"]);
+    assert!(
+        diff_out.status.success(),
+        "stderr: {}",
+        stderr_str(&diff_out)
+    );
+    let diff_json: serde_json::Value = serde_json::from_slice(&diff_out.stdout).unwrap();
+    assert!(
+        diff_json["bridge_actions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|b| b["outcome"] == "would_remove"),
+        "expected would_remove bridge action in diff: {diff_json}"
+    );
+
+    let retire_apply = run_kith(home, &["install", "--apply"]);
+    assert!(
+        retire_apply.status.success(),
+        "stderr: {}",
+        stderr_str(&retire_apply)
+    );
+    assert!(
+        fs::symlink_metadata(&ag_link).is_err(),
+        "owned Antigravity bridge symlink must be removed on retirement"
+    );
+    assert!(
+        !ag_shared.exists(),
+        "shared Antigravity AGENTS.md should be deleted once owned bridge is removed"
+    );
+
+    // 2. Re-enable Antigravity, then replace owned absolute symlink with an equivalent relative symlink.
+    // Uninstall must NOT leave that relative symlink dangling (Daybreak Blue RB-1).
+    fs::remove_file(&host_toml).unwrap();
+    assert!(run_kith(home, &["install", "--apply"]).status.success());
+    assert!(fs::symlink_metadata(&ag_link).is_ok());
+
+    fs::remove_file(&ag_link).unwrap();
+    symlink("../../../../../../.gemini/config/AGENTS.md", &ag_link).unwrap();
+
+    let uninstall_out = run_kith(home, &["uninstall", "--apply"]);
+    assert!(
+        uninstall_out.status.success(),
+        "stderr: {}",
+        stderr_str(&uninstall_out)
+    );
+    assert!(
+        fs::symlink_metadata(&ag_link)
+            .unwrap()
+            .file_type()
+            .is_symlink(),
+        "modified relative bridge symlink must be left in place"
+    );
+    assert!(
+        ag_shared.is_file(),
+        "shared Antigravity file must be retained empty so relative bridge does not dangle"
+    );
+    assert_eq!(fs::read_to_string(&ag_shared).unwrap(), "");
+
+    // 3. Standalone `t3 link-antigravity --apply` validates receipt schema BEFORE creating any symlink,
+    // even when the future receipt schema changes field types (schema-first check).
+    fs::remove_file(&ag_link).unwrap();
+    let receipts_path = home.join(".local/share/kith/receipts.json");
+    fs::write(
+        &receipts_path,
+        r#"{"schema": 99, "targets": ["future-array-shape"], "assets": {}}"#,
+    )
+    .unwrap();
+    let bad_link = run_kith(home, &["t3", "link-antigravity", "--apply", "--json"]);
+    assert_eq!(bad_link.status.code(), Some(1));
+    let bad_json: serde_json::Value = serde_json::from_slice(&bad_link.stdout).unwrap();
+    assert_eq!(bad_json["error"]["kind"], "config");
+    assert!(
+        bad_json["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("schema 99"),
+        "expected schema-first upgrade message, got: {bad_json}"
+    );
+    assert!(
+        fs::symlink_metadata(&ag_link).is_err(),
+        "no symlink may be created when receipt validation fails"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn init_refuses_symlinked_config_root_and_symlinked_import_source() {
+    use std::os::unix::fs::symlink;
+
+    // 1. Symlinked ~/.config/kith must be refused without writing to the redirected directory.
+    let tmp = TempDir::new().unwrap();
+    let home = tmp.path();
+    let outside = TempDir::new().unwrap();
+    fs::create_dir_all(home.join(".config")).unwrap();
+    symlink(outside.path(), home.join(".config/kith")).unwrap();
+
+    let out = run_kith(home, &["init", "--json"]);
+    assert_eq!(out.status.code(), Some(1));
+    let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(json["error"]["kind"], "unsafe_path");
+    assert!(
+        !outside.path().join("kith.toml").exists(),
+        "init must not follow a symlinked config root"
+    );
+
+    // 2. Symlinked --import source must be refused.
+    let tmp2 = TempDir::new().unwrap();
+    let home2 = tmp2.path();
+    let secret = outside.path().join("secret.md");
+    fs::write(&secret, "top secret\n").unwrap();
+    fs::create_dir_all(home2.join(".claude")).unwrap();
+    symlink(&secret, home2.join(".claude/CLAUDE.md")).unwrap();
+
+    let import_out = run_kith(home2, &["init", "--import", "claude", "--json"]);
+    assert_eq!(import_out.status.code(), Some(1));
+    let import_json: serde_json::Value = serde_json::from_slice(&import_out.stdout).unwrap();
+    assert_eq!(import_json["error"]["kind"], "unsafe_path");
+    assert!(!home2.join(".config/kith/core.md").exists());
+}
+
+#[test]
+fn portable_path_validation_rejects_case_collisions_and_windows_reserved_names() {
+    let tmp = TempDir::new().unwrap();
+    let home = tmp.path();
+    seed_runtime_dirs(home, &[".codex"]);
+    assert!(run_kith(home, &["init"]).status.success());
+
+    // Base defines `Visual.md`; overlay defines `visual.md` -> must fail closed across layers.
+    fs::write(
+        home.join(".config/kith/modules/Visual.md"),
+        "---\nwhen: UI design\n---\nBase body\n",
+    )
+    .unwrap();
+    let overlay_dir = tmp.path().join("overlay");
+    fs::create_dir_all(overlay_dir.join("modules")).unwrap();
+    fs::write(
+        overlay_dir.join("modules/visual.md"),
+        "---\nwhen: UI design override\n---\nOverlay body\n",
+    )
+    .unwrap();
+
+    let collide = run_kith(
+        home,
+        &[
+            "render",
+            "--overlay",
+            overlay_dir.to_str().unwrap(),
+            "--json",
+        ],
+    );
+    assert_eq!(collide.status.code(), Some(1));
+    let collide_json: serde_json::Value = serde_json::from_slice(&collide.stdout).unwrap();
+    assert_eq!(collide_json["error"]["kind"], "overlay");
+    assert!(
+        collide_json["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("case-colliding"),
+        "expected case-collision message, got: {collide_json}"
+    );
+
+    // Windows reserved device name in references/ must be refused on all OSes.
+    fs::remove_file(home.join(".config/kith/modules/Visual.md")).unwrap();
+    let refs_dir = home.join(".config/kith/modules/notes/references");
+    fs::create_dir_all(&refs_dir).unwrap();
+    fs::write(
+        home.join(".config/kith/modules/notes/module.md"),
+        "---\nwhen: Writing notes\n---\nBody\n",
+    )
+    .unwrap();
+    fs::write(refs_dir.join("CON.md"), "reserved on Windows\n").unwrap();
+
+    let reserved = run_kith(home, &["render", "--json"]);
+    assert_eq!(reserved.status.code(), Some(1));
+    let reserved_json: serde_json::Value = serde_json::from_slice(&reserved.stdout).unwrap();
+    assert_eq!(reserved_json["error"]["kind"], "config");
+    assert!(
+        reserved_json["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("reserved device name"),
+        "expected Windows reserved name error, got: {reserved_json}"
+    );
+}
+
+#[test]
+fn cli_flag_conflicts_doctor_projections_env_warnings_and_why_skip_filtering() {
+    let tmp = TempDir::new().unwrap();
+    let home = tmp.path();
+    seed_runtime_dirs(home, &[".codex", ".gemini/config", ".grok"]);
+    assert!(run_kith(home, &["init", "--examples"]).status.success());
+
+    // 1. Clap enforces `--diff --apply` and `--unattended` without `--apply` as exit code 2 (usage).
+    let bad_diff = run_kith(home, &["install", "--diff", "--apply", "--json"]);
+    assert_eq!(bad_diff.status.code(), Some(2));
+    let bad_diff_json: serde_json::Value = serde_json::from_slice(&bad_diff.stdout).unwrap();
+    assert_eq!(bad_diff_json["error"]["kind"], "usage");
+
+    let bad_unattended = run_kith(home, &["install", "--unattended", "--json"]);
+    assert_eq!(bad_unattended.status.code(), Some(2));
+    let bad_unatt_json: serde_json::Value = serde_json::from_slice(&bad_unattended.stdout).unwrap();
+    assert_eq!(bad_unatt_json["error"]["kind"], "usage");
+
+    // 2. Projected Antigravity cap: existing unmanaged file is under 24 KB, but adding kith block
+    // pushes projected total over 24 KB -> doctor must report `next_action: "review"`, NOT `"install"`.
+    let ag_path = home.join(".gemini/config/AGENTS.md");
+    fs::write(&ag_path, "x".repeat(23_500)).unwrap();
+    let doc_cap = run_kith(home, &["doctor", "--json"]);
+    assert_eq!(doc_cap.status.code(), Some(1));
+    let doc_cap_json: serde_json::Value = serde_json::from_slice(&doc_cap.stdout).unwrap();
+    assert_eq!(doc_cap_json["next_action"], "review");
+    let ag_row = doc_cap_json["targets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["runtime"] == "antigravity")
+        .unwrap();
+    assert!(
+        ag_row["findings"].as_array().unwrap().iter().any(|f| f
+            .as_str()
+            .unwrap_or("")
+            .contains("projected Antigravity file")),
+        "expected projected cap finding: {ag_row}"
+    );
+    fs::remove_file(&ag_path).unwrap();
+
+    // 3. Install cleanly, then verify CODEX_HOME warning and corrupt T3 settings.json failure.
+    assert!(run_kith(home, &["install", "--apply"]).status.success());
+
+    let custom_codex = tmp.path().join("custom-codex-home");
+    fs::create_dir_all(&custom_codex).unwrap();
+    let doc_env = Command::new(kith_bin())
+        .env_remove("KITH_HOME")
+        .env_remove("KITH_CONFIG_DIR")
+        .env_remove("KITH_DATA_DIR")
+        .env_remove("KITH_T3_STATE_DIR")
+        .env_remove("CLAUDE_CONFIG_DIR")
+        .env("CODEX_HOME", &custom_codex)
+        .arg("--home")
+        .arg(home)
+        .args(["doctor", "--json"])
+        .output()
+        .unwrap();
+    assert!(doc_env.status.success(), "stderr: {}", stderr_str(&doc_env));
+    let doc_env_json: serde_json::Value = serde_json::from_slice(&doc_env.stdout).unwrap();
+    assert!(
+        doc_env_json["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|w| w.as_str().unwrap_or("").contains("CODEX_HOME")),
+        "expected CODEX_HOME warning: {doc_env_json}"
+    );
+
+    // Corrupt T3 settings.json must make doctor fail with `next_action: "review"`.
+    let t3_dir = home.join(".t3/userdata");
+    fs::create_dir_all(&t3_dir).unwrap();
+    fs::write(t3_dir.join("settings.json"), "{ not valid json").unwrap();
+    let doc_t3 = run_kith(home, &["doctor", "--json"]);
+    assert_eq!(doc_t3.status.code(), Some(1));
+    let doc_t3_json: serde_json::Value = serde_json::from_slice(&doc_t3.stdout).unwrap();
+    assert_eq!(doc_t3_json["ok"], false);
+    assert_eq!(doc_t3_json["next_action"], "review");
+    fs::remove_file(t3_dir.join("settings.json")).unwrap();
+
+    // 4. `kith why` omits runtimes skipped via host.toml unless explicitly requested with `--runtime`.
+    fs::write(
+        home.join(".local/share/kith/host.toml"),
+        "schema = 1\nskip_runtimes = [\"grok\"]\n",
+    )
+    .unwrap();
+    let why_default = run_kith(home, &["why", "UI layout", "--json"]);
+    assert!(why_default.status.success());
+    let why_json: serde_json::Value = serde_json::from_slice(&why_default.stdout).unwrap();
+    assert!(
+        !why_json["runtimes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["runtime"] == "grok"),
+        "skipped runtime grok should be omitted from default `why` output: {why_json}"
+    );
+    let why_explicit = run_kith(home, &["why", "--runtime", "grok", "UI layout", "--json"]);
+    assert!(why_explicit.status.success());
+    let why_explicit_json: serde_json::Value =
+        serde_json::from_slice(&why_explicit.stdout).unwrap();
+    assert_eq!(why_explicit_json["runtimes"].as_array().unwrap().len(), 1);
+    assert_eq!(why_explicit_json["runtimes"][0]["runtime"], "grok");
 }

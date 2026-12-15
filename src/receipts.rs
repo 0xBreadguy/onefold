@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::config::RuntimeKind;
 use crate::error::{KithError, Result};
-use crate::fs_safe::atomic_write;
+use crate::fs_safe::{MAX_CONFIG_FILE_BYTES, atomic_write, read_bounded_string};
 
 pub const CURRENT_RECEIPT_SCHEMA: u32 = 1;
 
@@ -68,12 +68,39 @@ impl ReceiptStore {
         if !path.exists() {
             return Ok(Self::default());
         }
-        let raw = std::fs::read_to_string(path).map_err(|e| KithError::io(path, e))?;
-        let store: ReceiptStore = serde_json::from_str(&raw).map_err(|e| KithError::Json {
+        let raw = read_bounded_string(path, MAX_CONFIG_FILE_BYTES)?;
+        let value: serde_json::Value = serde_json::from_str(&raw).map_err(|e| KithError::Json {
             path: path.to_path_buf(),
             source: e,
         })?;
-        // Day-1 persistence invariant: refuse downgrading a newer receipt schema.
+        // Day-1 persistence invariant: check `schema` before full typed deserialization so
+        // newer receipt schemas that change field shapes still fail with an upgrade message.
+        if let Some(schema_val) = value.get("schema") {
+            let schema = schema_val.as_u64().ok_or_else(|| {
+                KithError::Config(format!(
+                    "invalid non-integer receipt store schema at {}",
+                    path.display()
+                ))
+            })?;
+            if schema > CURRENT_RECEIPT_SCHEMA as u64 {
+                return Err(KithError::Config(format!(
+                    "receipt store at {} has schema {} which is newer than this kith binary (max schema {}); upgrade kith before modifying state",
+                    path.display(),
+                    schema,
+                    CURRENT_RECEIPT_SCHEMA
+                )));
+            }
+            if schema == 0 {
+                return Err(KithError::Config(format!(
+                    "invalid receipt store schema 0 at {}",
+                    path.display()
+                )));
+            }
+        }
+        let store: ReceiptStore = serde_json::from_value(value).map_err(|e| KithError::Json {
+            path: path.to_path_buf(),
+            source: e,
+        })?;
         if store.schema > CURRENT_RECEIPT_SCHEMA {
             return Err(KithError::Config(format!(
                 "receipt store at {} has schema {} which is newer than this kith binary (max schema {}); upgrade kith before modifying state",

@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::env::{KithEnv, expand_tilde};
 use crate::error::{KithError, Result};
+use crate::fs_safe::{MAX_CONFIG_FILE_BYTES, read_bounded_bytes, read_bounded_string};
 
 pub const CURRENT_MANIFEST_SCHEMA: u32 = 1;
 pub const ANTIGRAVITY_RULE_BYTE_LIMIT: usize = 24_000;
@@ -309,8 +310,7 @@ impl LoadedConfig {
                 manifest_path.display()
             )));
         }
-        let raw = std::fs::read_to_string(&manifest_path)
-            .map_err(|e| KithError::io(&manifest_path, e))?;
+        let raw = read_bounded_string(&manifest_path, MAX_CONFIG_FILE_BYTES)?;
 
         check_manifest_schema_first(&raw, &manifest_path, "manifest")?;
 
@@ -362,8 +362,7 @@ impl LoadedConfig {
 
         let candidate_host_path = env.host_config_path();
         if candidate_host_path.exists() {
-            let host_bytes = std::fs::read(&candidate_host_path)
-                .map_err(|e| KithError::io(&candidate_host_path, e))?;
+            let host_bytes = read_bounded_bytes(&candidate_host_path, MAX_CONFIG_FILE_BYTES)?;
             let host_text = String::from_utf8(host_bytes.clone()).map_err(|_| {
                 KithError::Config(format!(
                     "host config is not valid UTF-8: {}",
@@ -675,6 +674,59 @@ fn validate_overlay_dir(dir: &Path) -> Result<()> {
     Ok(())
 }
 
+pub fn validate_portable_path_component(name: &str, context: &str) -> Result<()> {
+    if name.is_empty() {
+        return Err(KithError::Config(format!(
+            "invalid {context}: empty path component"
+        )));
+    }
+    if name.ends_with('.') || name.ends_with(' ') {
+        return Err(KithError::Config(format!(
+            "invalid {context} '{name}': trailing dots or spaces are not portable across Windows"
+        )));
+    }
+    if name.chars().any(|c| {
+        c.is_control() || matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*')
+    }) {
+        return Err(KithError::Config(format!(
+            "invalid {context} '{name}': contains characters that are not portable across filesystems"
+        )));
+    }
+    let stem = name.split('.').next().unwrap_or(name);
+    let upper = stem.to_ascii_uppercase();
+    let is_reserved = matches!(
+        upper.as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    );
+    if is_reserved {
+        return Err(KithError::Config(format!(
+            "invalid {context} '{name}': Windows reserved device name is not portable"
+        )));
+    }
+    Ok(())
+}
+
 pub fn validate_module_id(name: &str) -> Result<()> {
     if name.is_empty() || name.len() > 64 {
         return Err(KithError::Config(format!(
@@ -693,6 +745,7 @@ pub fn validate_module_id(name: &str) -> Result<()> {
             "invalid module id '{name}': allowed characters are [A-Za-z0-9_-]"
         )));
     }
+    validate_portable_path_component(name, "module id")?;
     Ok(())
 }
 

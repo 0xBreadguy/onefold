@@ -171,14 +171,14 @@ impl KithError {
     pub fn hint(&self) -> Option<String> {
         match self {
             Self::AntigravityCapExceeded { bytes, limit, .. } => Some(format!(
-                "Exceeds Antigravity limit by {} bytes. Run `kith render --explain --runtime antigravity` to see managed vs. unmanaged byte counts, then trim core.md or move detail into modules/.",
+                "Exceeds Antigravity limit by {} bytes. Run `kith render --explain --runtime antigravity` to see managed vs. unmanaged byte counts, trim core.md or move detail into modules/, or exclude Antigravity on this host via `skip_runtimes = [\"antigravity\"]` in host.toml.",
                 bytes.saturating_sub(*limit)
             )),
             Self::LockHeld(_) => Some(
                 "Another kith process is writing state; wait for it to finish and retry.".into(),
             ),
             Self::UnsafePath(_) => Some(
-                "kith refuses symlinks and paths outside allowed roots. If you use Stow or chezmoi, track ~/.config/kith/ instead of symlinking runtime instruction files.".into(),
+                "kith refuses symlinks and paths outside allowed roots. Track ~/.config/kith/ instead of symlinking runtime instruction files, or exclude a symlink-managed runtime on this host via `skip_runtimes = [\"<runtime>\"]` in host.toml.".into(),
             ),
             Self::OwnershipConflict { kind, .. } => Some(match kind {
                 ConflictKind::Install => "Inspect differences with `kith install --diff`. To replace external edits (saving a backup first), rerun `kith install --adopt --apply`.".into(),

@@ -8,7 +8,7 @@ use crate::env::KithEnv;
 use crate::error::{CommandErrorDetail, KithError, Result};
 use crate::fs_safe::{read_regular_optional, with_reader_lock};
 use crate::install::{hash_asset_bytes, path_within_root};
-use crate::markers::extract_block;
+use crate::markers::{extract_block, splice_block};
 use crate::receipts::ReceiptStore;
 use crate::render::{LayerDigest, RenderedBundle, sha256_hex};
 use crate::t3::{AntigravityBridgeState, CodexShadowState};
@@ -304,10 +304,20 @@ fn run_doctor_unlocked(
             }
             Ok(None) => {
                 findings.push("instruction file is absent; run `kith install --apply`".into());
+                if target.runtime == RuntimeKind::Antigravity {
+                    let projected = bundle.block_for(target.runtime).content.len() + 1;
+                    if projected > ANTIGRAVITY_RULE_BYTE_LIMIT {
+                        findings.push(format!(
+                            "projected Antigravity file is {projected} bytes, exceeding the {ANTIGRAVITY_RULE_BYTE_LIMIT} byte limit; trim core.md or move detail into modules/ before installing"
+                        ));
+                        needs_review = true;
+                    }
+                }
                 TargetHealth::Missing
             }
             Ok(Some(bytes)) => {
                 total_bytes = Some(bytes.len());
+                let mut ag_over_limit = false;
                 if target.runtime == RuntimeKind::Antigravity
                     && bytes.len() > ANTIGRAVITY_RULE_BYTE_LIMIT
                 {
@@ -316,6 +326,7 @@ fn run_doctor_unlocked(
                         bytes.len()
                     ));
                     needs_review = true;
+                    ag_over_limit = true;
                 }
 
                 match String::from_utf8(bytes) {
@@ -324,49 +335,67 @@ fn run_doctor_unlocked(
                         needs_review = true;
                         TargetHealth::Conflict
                     }
-                    Ok(text) => match extract_block(&text, &target.instruction_path) {
-                        Err(err) => {
-                            findings.push(err.to_string());
+                    Ok(text) => {
+                        if target.runtime == RuntimeKind::Antigravity
+                            && !ag_over_limit
+                            && let Ok(outcome) = splice_block(
+                                Some(&text),
+                                &bundle.block_for(target.runtime).content,
+                                &target.instruction_path,
+                            )
+                            && outcome.new_content.len() > ANTIGRAVITY_RULE_BYTE_LIMIT
+                        {
+                            findings.push(format!(
+                                "projected Antigravity file after install is {} bytes, exceeding the {ANTIGRAVITY_RULE_BYTE_LIMIT} byte limit; trim core.md or move detail into modules/ before installing",
+                                outcome.new_content.len()
+                            ));
                             needs_review = true;
-                            TargetHealth::Conflict
                         }
-                        Ok(None) => {
-                            findings.push(
-                                "kith managed block is absent; run `kith install --apply`".into(),
-                            );
-                            TargetHealth::Missing
-                        }
-                        Ok(Some((_, _, block))) => {
-                            let on_disk_sha = sha256_hex(block.as_bytes());
-                            match receipt {
-                                None => {
-                                    findings.push(
-                                        "managed block exists on disk with no kith receipt; run `kith install --adopt --apply` if intentional".into(),
-                                    );
-                                    needs_review = true;
-                                    TargetHealth::Conflict
+                        match extract_block(&text, &target.instruction_path) {
+                            Err(err) => {
+                                findings.push(err.to_string());
+                                needs_review = true;
+                                TargetHealth::Conflict
+                            }
+                            Ok(None) => {
+                                findings.push(
+                                    "kith managed block is absent; run `kith install --apply`"
+                                        .into(),
+                                );
+                                TargetHealth::Missing
+                            }
+                            Ok(Some((_, _, block))) => {
+                                let on_disk_sha = sha256_hex(block.as_bytes());
+                                match receipt {
+                                    None => {
+                                        findings.push(
+                                            "managed block exists on disk with no kith receipt; run `kith install --adopt --apply` if intentional".into(),
+                                        );
+                                        needs_review = true;
+                                        TargetHealth::Conflict
+                                    }
+                                    Some(rec) if on_disk_sha != rec.block_sha256 => {
+                                        findings.push(
+                                            "managed block was modified externally since last install (tampered)".into(),
+                                        );
+                                        needs_review = true;
+                                        TargetHealth::Tampered
+                                    }
+                                    Some(rec)
+                                        if rec.block_sha256
+                                            != bundle.block_for(target.runtime).sha256
+                                            || rec.input_sha256 != bundle.input_sha256 =>
+                                    {
+                                        findings.push(
+                                            "config or overlay changed since last install; run `kith install --apply`".into(),
+                                        );
+                                        TargetHealth::Outdated
+                                    }
+                                    Some(_) => TargetHealth::Ok,
                                 }
-                                Some(rec) if on_disk_sha != rec.block_sha256 => {
-                                    findings.push(
-                                        "managed block was modified externally since last install (tampered)".into(),
-                                    );
-                                    needs_review = true;
-                                    TargetHealth::Tampered
-                                }
-                                Some(rec)
-                                    if rec.block_sha256
-                                        != bundle.block_for(target.runtime).sha256
-                                        || rec.input_sha256 != bundle.input_sha256 =>
-                                {
-                                    findings.push(
-                                        "config or overlay changed since last install; run `kith install --apply`".into(),
-                                    );
-                                    TargetHealth::Outdated
-                                }
-                                Some(_) => TargetHealth::Ok,
                             }
                         }
-                    },
+                    }
                 }
             }
         };
@@ -557,6 +586,8 @@ fn run_doctor_unlocked(
     if let Some(ref t3) = target_plan.t3 {
         for note in &t3.notes {
             t3_findings.push(note.clone());
+            overall_ok = false;
+            needs_review = true;
         }
         ag_total = t3.antigravity_homes.len();
         for home in &t3.antigravity_homes {
@@ -627,6 +658,22 @@ fn run_doctor_unlocked(
         }
     }
 
+    let mut warnings = bundle.warnings.clone();
+    check_runtime_env_override(
+        &target_plan.targets,
+        RuntimeKind::Codex,
+        "CODEX_HOME",
+        &loaded.effective_t3_state_dir,
+        &mut warnings,
+    );
+    check_runtime_env_override(
+        &target_plan.targets,
+        RuntimeKind::Claude,
+        "CLAUDE_CONFIG_DIR",
+        &loaded.effective_t3_state_dir,
+        &mut warnings,
+    );
+
     let next_action = if overall_ok {
         NextAction::None
     } else if needs_review {
@@ -657,8 +704,49 @@ fn run_doctor_unlocked(
         t3_antigravity_homes_linked: ag_linked,
         t3_findings,
         custom_home_warnings: target_plan.custom_home_warnings.clone(),
-        warnings: bundle.warnings.clone(),
+        warnings,
     })
+}
+
+fn check_runtime_env_override(
+    active_targets: &[crate::targets::RuntimeTarget],
+    runtime: RuntimeKind,
+    env_var: &str,
+    t3_state_dir: &Path,
+    warnings: &mut Vec<String>,
+) {
+    let Some(target) = active_targets.iter().find(|t| t.runtime == runtime) else {
+        return;
+    };
+    let Some(raw) = std::env::var_os(env_var) else {
+        return;
+    };
+    if raw.is_empty() {
+        return;
+    }
+    let env_path = PathBuf::from(&raw);
+    let default_canon = target
+        .config_home
+        .canonicalize()
+        .unwrap_or_else(|_| target.config_home.clone());
+    let env_canon = env_path.canonicalize().unwrap_or_else(|_| env_path.clone());
+    if env_canon == default_canon {
+        return;
+    }
+    // T3 Code sets CODEX_HOME to its own shadow home under `~/.t3/userdata/providers/codex/...`,
+    // which doctor already inspects via `codex_shadows`.
+    let t3_canon = t3_state_dir
+        .canonicalize()
+        .unwrap_or_else(|_| t3_state_dir.to_path_buf());
+    if env_canon.starts_with(&t3_canon) {
+        return;
+    }
+    warnings.push(format!(
+        "{env_var} is set to {} in this shell, while kith writes to {}; verify {} reads that path",
+        env_path.display(),
+        target.instruction_path.display(),
+        runtime.as_str()
+    ));
 }
 
 fn check_asset(

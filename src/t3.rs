@@ -7,7 +7,7 @@ use serde_json::Value;
 use crate::config::RuntimeKind;
 use crate::env::{KithEnv, expand_tilde};
 use crate::error::{KithError, Result};
-use crate::fs_safe::assert_safe_target;
+use crate::fs_safe::{MAX_CONFIG_FILE_BYTES, assert_safe_target, read_bounded_string};
 
 #[derive(Debug, Clone, Serialize)]
 pub struct T3ProviderInstance {
@@ -90,6 +90,8 @@ pub enum BridgeActionOutcome {
     AlreadyLinked,
     WouldLink,
     Linked,
+    WouldRemove,
+    Removed,
     SkippedConflict(String),
     FailedPrivilege(String),
 }
@@ -100,6 +102,8 @@ impl BridgeActionOutcome {
             Self::AlreadyLinked => "already_linked".into(),
             Self::WouldLink => "would_link".into(),
             Self::Linked => "linked".into(),
+            Self::WouldRemove => "would_remove".into(),
+            Self::Removed => "removed".into(),
             Self::SkippedConflict(reason) => format!("skipped_conflict: {reason}"),
             Self::FailedPrivilege(reason) => format!("failed_privilege: {reason}"),
         }
@@ -115,7 +119,7 @@ pub fn discover_t3(env: &KithEnv, state_dir: &Path) -> T3Discovery {
 
     if settings_path.is_file() {
         settings_present = true;
-        match std::fs::read_to_string(&settings_path)
+        match read_bounded_string(&settings_path, MAX_CONFIG_FILE_BYTES)
             .ok()
             .and_then(|s| serde_json::from_str::<Value>(&s).ok())
         {
@@ -384,6 +388,18 @@ pub fn link_antigravity_bridges(
     apply: bool,
     require_existing_target: bool,
 ) -> Result<Vec<BridgeAction>> {
+    link_antigravity_bridges_incremental(env, state_dir, apply, require_existing_target, |_| Ok(()))
+}
+
+/// Same as [`link_antigravity_bridges`], calling `on_linked` immediately after each newly created
+/// symlink so callers can persist ownership receipts incrementally.
+pub fn link_antigravity_bridges_incremental(
+    env: &KithEnv,
+    state_dir: &Path,
+    apply: bool,
+    require_existing_target: bool,
+    mut on_linked: impl FnMut(&BridgeAction) -> Result<()>,
+) -> Result<Vec<BridgeAction>> {
     let target = RuntimeKind::Antigravity.default_instruction_path(&env.home_dir);
     let target_exists = std::fs::symlink_metadata(&target).is_ok();
     let discovery = discover_t3(env, state_dir);
@@ -435,12 +451,16 @@ pub fn link_antigravity_bridges(
                 }
             }
         };
-        actions.push(BridgeAction {
+        let action = BridgeAction {
             profile_id: home.profile_id,
             link_path: home.agents_link_path,
             target_path: target.clone(),
             outcome,
-        });
+        };
+        if action.outcome == BridgeActionOutcome::Linked {
+            on_linked(&action)?;
+        }
+        actions.push(action);
     }
 
     Ok(actions)

@@ -1,5 +1,5 @@
 use std::fs::{self, File, OpenOptions};
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -7,6 +7,44 @@ use fd_lock::RwLock;
 use tempfile::NamedTempFile;
 
 use crate::error::{KithError, Result};
+
+/// Maximum size for kith config, core, module, receipt, and T3 settings files (4 MiB).
+pub const MAX_CONFIG_FILE_BYTES: u64 = 4 * 1024 * 1024;
+/// Maximum size for live runtime instruction files read during install/doctor/uninstall (16 MiB).
+pub const MAX_TARGET_FILE_BYTES: u64 = 16 * 1024 * 1024;
+
+/// Read a file up to `max_bytes`, checking metadata first and bounding the read stream.
+pub fn read_bounded_bytes(path: &Path, max_bytes: u64) -> Result<Vec<u8>> {
+    let meta = fs::metadata(path).map_err(|e| KithError::io(path, e))?;
+    if meta.len() > max_bytes {
+        return Err(KithError::Config(format!(
+            "file {} is {} bytes, exceeding maximum allowed size of {} bytes",
+            path.display(),
+            meta.len(),
+            max_bytes
+        )));
+    }
+    let file = File::open(path).map_err(|e| KithError::io(path, e))?;
+    let mut buf = Vec::with_capacity(meta.len().min(max_bytes) as usize);
+    file.take(max_bytes.saturating_add(1))
+        .read_to_end(&mut buf)
+        .map_err(|e| KithError::io(path, e))?;
+    if buf.len() as u64 > max_bytes {
+        return Err(KithError::Config(format!(
+            "file {} grew past maximum allowed size of {} bytes while reading",
+            path.display(),
+            max_bytes
+        )));
+    }
+    Ok(buf)
+}
+
+/// Read a UTF-8 text file up to `max_bytes`.
+pub fn read_bounded_string(path: &Path, max_bytes: u64) -> Result<String> {
+    let bytes = read_bounded_bytes(path, max_bytes)?;
+    String::from_utf8(bytes)
+        .map_err(|_| KithError::Config(format!("file {} is not valid UTF-8", path.display())))
+}
 
 /// Run `f` while holding an exclusive, non-blocking OS file lock at `lock_path`.
 pub fn with_writer_lock<T>(
@@ -127,8 +165,17 @@ pub fn assert_safe_target(target: &Path, root: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Read an existing regular file under `root`, refusing symlinks and non-regular files.
+/// Read an existing regular file under `root`, refusing symlinks, non-regular files, and oversized files.
 pub fn read_regular_optional(path: &Path, root: &Path) -> Result<Option<Vec<u8>>> {
+    read_regular_optional_bounded(path, root, MAX_TARGET_FILE_BYTES)
+}
+
+/// Read an existing regular file under `root` up to `max_bytes`, refusing symlinks and non-regular files.
+pub fn read_regular_optional_bounded(
+    path: &Path,
+    root: &Path,
+    max_bytes: u64,
+) -> Result<Option<Vec<u8>>> {
     assert_safe_target(path, root)?;
     match fs::symlink_metadata(path) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
@@ -146,7 +193,7 @@ pub fn read_regular_optional(path: &Path, root: &Path) -> Result<Option<Vec<u8>>
                     path.display()
                 )));
             }
-            let bytes = fs::read(path).map_err(|e| KithError::io(path, e))?;
+            let bytes = read_bounded_bytes(path, max_bytes)?;
             Ok(Some(bytes))
         }
     }

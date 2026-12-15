@@ -15,7 +15,7 @@ use crate::receipts::{AssetReceipt, BridgeLinkReceipt, ReceiptStore, TargetRecei
 use crate::render::{LayerDigest, RenderedBundle, normalize_newlines, sha256_hex};
 use crate::t3::{
     AntigravityBridgeState, BridgeAction, BridgeActionOutcome, discover_t3,
-    link_antigravity_bridges,
+    link_antigravity_bridges, link_antigravity_bridges_incremental,
 };
 use crate::targets::{SkippedRuntime, TargetPlan};
 
@@ -92,6 +92,15 @@ pub struct PlannedAssetRemoval {
 }
 
 #[derive(Debug, Clone)]
+pub struct PlannedBridgeRemoval {
+    pub key: String,
+    pub link_path: PathBuf,
+    pub expected_target: PathBuf,
+    pub state_dir: PathBuf,
+    pub remove_symlink: bool,
+}
+
+#[derive(Debug, Clone)]
 pub struct InstallPlan {
     pub config_dir: PathBuf,
     pub layer_labels: Vec<String>,
@@ -103,6 +112,7 @@ pub struct InstallPlan {
     pub assets: Vec<PlannedAssetWrite>,
     pub asset_removals: Vec<PlannedAssetRemoval>,
     pub bridge_actions: Vec<BridgeAction>,
+    pub bridge_removals: Vec<PlannedBridgeRemoval>,
     pub receipts_refresh_needed: bool,
     pub unlinked_antigravity_homes: usize,
     pub warnings: Vec<String>,
@@ -388,11 +398,15 @@ impl InstallPlan {
             || !self.target_retirements.is_empty()
             || self.assets.iter().any(|a| a.changed)
             || !self.asset_removals.is_empty()
+            || !self.bridge_removals.is_empty()
             || self.receipts_refresh_needed
             || self.bridge_actions.iter().any(|b| {
                 matches!(
                     b.outcome,
-                    BridgeActionOutcome::WouldLink | BridgeActionOutcome::Linked
+                    BridgeActionOutcome::WouldLink
+                        | BridgeActionOutcome::Linked
+                        | BridgeActionOutcome::WouldRemove
+                        | BridgeActionOutcome::Removed
                 )
             })
     }
@@ -831,12 +845,41 @@ pub fn plan_install(
         receipts_refresh_needed = true;
     }
 
-    let has_unowned_ag_bridge = has_unowned_antigravity_bridge(
-        env,
-        &loaded.effective_t3_state_dir,
-        &receipts,
-        &BTreeSet::new(),
-    );
+    let ag_active = target_plan
+        .targets
+        .iter()
+        .any(|t| t.runtime == RuntimeKind::Antigravity);
+
+    // If Antigravity is being retired, preflight owned bridge symlink cleanup BEFORE checking
+    // whether any unowned bridge requires retaining an empty shared AGENTS.md file.
+    let mut bridge_removals = Vec::new();
+    let mut bridges_being_removed: BTreeSet<PathBuf> = BTreeSet::new();
+    let mut retired_bridge_actions = Vec::new();
+    if !ag_active && !receipts.bridge_links.is_empty() {
+        for (key, rec) in &receipts.bridge_links {
+            let link_path = PathBuf::from(key);
+            let can_remove = validate_owned_bridge_symlink(&link_path, &rec.target, &rec.state_dir);
+            if can_remove {
+                bridges_being_removed.insert(link_path.clone());
+                retired_bridge_actions.push(BridgeAction {
+                    profile_id: bridge_profile_label(&link_path),
+                    link_path: link_path.clone(),
+                    target_path: rec.target.clone(),
+                    outcome: BridgeActionOutcome::WouldRemove,
+                });
+            }
+            bridge_removals.push(PlannedBridgeRemoval {
+                key: key.clone(),
+                link_path,
+                expected_target: rec.target.clone(),
+                state_dir: rec.state_dir.clone(),
+                remove_symlink: can_remove,
+            });
+        }
+    }
+
+    let has_unowned_ag_bridge =
+        has_unowned_antigravity_bridge(env, &loaded.effective_t3_state_dir, &bridges_being_removed);
 
     // Plan retirement for receipt-tracked targets no longer in the active target set.
     let mut target_retirements = Vec::new();
@@ -1085,7 +1128,11 @@ pub fn plan_install(
         }
     }
 
-    if unattended && (!target_retirements.is_empty() || !asset_removals.is_empty()) {
+    if unattended
+        && (!target_retirements.is_empty()
+            || !asset_removals.is_empty()
+            || !bridge_removals.is_empty())
+    {
         let mut items = Vec::new();
         for rem in &target_retirements {
             items.push(format!("target {} ({})", rem.runtime, rem.path.display()));
@@ -1093,20 +1140,19 @@ pub fn plan_install(
         for rem in &asset_removals {
             items.push(format!("asset {}", rem.key));
         }
+        for rem in &bridge_removals {
+            items.push(format!("bridge {}", rem.link_path.display()));
+        }
         return Err(KithError::Config(format!(
             "refusing retirements in --unattended mode ({}); review with `kith install` and run `kith install --apply` interactively",
             items.join(", ")
         )));
     }
 
-    let ag_active = target_plan
-        .targets
-        .iter()
-        .any(|t| t.runtime == RuntimeKind::Antigravity);
     let bridge_actions = if loaded.manifest.t3.link_antigravity && ag_active {
         link_antigravity_bridges(env, &loaded.effective_t3_state_dir, false, false)?
     } else {
-        Vec::new()
+        retired_bridge_actions
     };
     let unlinked_antigravity_homes = if ag_active
         && !loaded.manifest.t3.link_antigravity
@@ -1137,6 +1183,7 @@ pub fn plan_install(
         assets: planned_assets,
         asset_removals,
         bridge_actions,
+        bridge_removals,
         receipts_refresh_needed,
         unlinked_antigravity_homes,
         warnings: bundle.warnings.clone(),
@@ -1346,6 +1393,32 @@ pub fn diff_install(
         receipts_refresh_needed = true;
     }
 
+    let ag_active = target_plan
+        .targets
+        .iter()
+        .any(|t| t.runtime == RuntimeKind::Antigravity);
+    let mut diff_bridges_being_removed: BTreeSet<PathBuf> = BTreeSet::new();
+    let mut diff_retired_bridge_actions = Vec::new();
+    if !ag_active && !receipts.bridge_links.is_empty() {
+        for (key, rec) in &receipts.bridge_links {
+            let link_path = PathBuf::from(key);
+            if validate_owned_bridge_symlink(&link_path, &rec.target, &rec.state_dir) {
+                diff_bridges_being_removed.insert(link_path.clone());
+                diff_retired_bridge_actions.push(BridgeAction {
+                    profile_id: bridge_profile_label(&link_path),
+                    link_path,
+                    target_path: rec.target.clone(),
+                    outcome: BridgeActionOutcome::WouldRemove,
+                });
+            }
+        }
+    }
+    let diff_has_unowned_ag_bridge = has_unowned_antigravity_bridge(
+        env,
+        &loaded.effective_t3_state_dir,
+        &diff_bridges_being_removed,
+    );
+
     // Inspect retired targets.
     let mut retired_targets = Vec::new();
     for (key, rec) in &receipts.targets {
@@ -1430,17 +1503,31 @@ pub fn diff_install(
                                 ),
                             });
                         } else {
-                            let status = match remove_block(&text, &path) {
-                                Ok(RemoveOutcome::DeleteFile) => "delete_file",
-                                Ok(RemoveOutcome::Rewrite { .. }) => "strip_block",
-                                _ => "drop_receipt_only",
+                            let (status, note) = match remove_block(&text, &path) {
+                                Ok(RemoveOutcome::DeleteFile) => {
+                                    if rec.runtime == RuntimeKind::Antigravity
+                                        && diff_has_unowned_ag_bridge
+                                    {
+                                        (
+                                            "retain_empty_file",
+                                            Some(
+                                                "kept empty file to avoid breaking an unowned T3 Antigravity symlink"
+                                                    .into(),
+                                            ),
+                                        )
+                                    } else {
+                                        ("delete_file", None)
+                                    }
+                                }
+                                Ok(RemoveOutcome::Rewrite { .. }) => ("strip_block", None),
+                                _ => ("drop_receipt_only", None),
                             };
                             retired_targets.push(InstallDiffRetiredTarget {
                                 runtime: rec.runtime,
                                 path,
                                 status: status.into(),
                                 has_diff: true,
-                                note: None,
+                                note,
                             });
                         }
                     }
@@ -1723,18 +1810,17 @@ pub fn diff_install(
         }
     }
 
-    let ag_active = target_plan
-        .targets
-        .iter()
-        .any(|t| t.runtime == RuntimeKind::Antigravity);
     let bridge_actions = if loaded.manifest.t3.link_antigravity && ag_active {
         link_antigravity_bridges(env, &loaded.effective_t3_state_dir, false, false)?
     } else {
-        Vec::new()
+        diff_retired_bridge_actions
     };
     for b in &bridge_actions {
         match b.outcome {
-            BridgeActionOutcome::WouldLink | BridgeActionOutcome::Linked => has_changes = true,
+            BridgeActionOutcome::WouldLink
+            | BridgeActionOutcome::Linked
+            | BridgeActionOutcome::WouldRemove
+            | BridgeActionOutcome::Removed => has_changes = true,
             BridgeActionOutcome::SkippedConflict(_) | BridgeActionOutcome::FailedPrivilege(_) => {
                 has_conflicts = true;
             }
@@ -1829,6 +1915,30 @@ pub fn apply_install(
             }
         }
 
+        // 0. If Antigravity is being retired, remove owned bridge symlinks BEFORE deleting
+        // the shared Antigravity instruction file so no owned symlink is ever left dangling.
+        for br in &plan.bridge_removals {
+            if br.remove_symlink {
+                if !validate_owned_bridge_symlink(&br.link_path, &br.expected_target, &br.state_dir)
+                {
+                    return Err(KithError::concurrent_conflict(
+                        &br.link_path,
+                        "owned T3 Antigravity bridge symlink changed on disk during apply; rerun `kith install`",
+                    ));
+                }
+                std::fs::remove_file(&br.link_path).map_err(|e| KithError::io(&br.link_path, e))?;
+                for action in &mut plan.bridge_actions {
+                    if action.link_path == br.link_path
+                        && action.outcome == BridgeActionOutcome::WouldRemove
+                    {
+                        action.outcome = BridgeActionOutcome::Removed;
+                    }
+                }
+            }
+            receipts.bridge_links.remove(&br.key);
+            receipts.save(&env.receipts_path())?;
+        }
+
         // 1. Retire disabled runtime blocks FIRST (before removing assets those blocks may reference).
         // Persist receipts incrementally after each mutation so a mid-run failure never causes false `tampered`.
         for rem in &plan.target_retirements {
@@ -1875,36 +1985,8 @@ pub fn apply_install(
             receipts.save(&env.receipts_path())?;
         }
 
-        // 2. Remove retired assets & old shape-swap physical paths.
-        let modules_root = env.modules_install_dir();
-        for rem in &plan.asset_removals {
-            let current = read_regular_optional(&rem.install_path, &env.data_dir)?;
-            if current != rem.expected_bytes {
-                return Err(KithError::concurrent_conflict(
-                    &rem.install_path,
-                    "retired module asset changed on disk during apply; refusing to drop receipt",
-                ));
-            }
-            if let Some(ref expected) = rem.expected_bytes {
-                if rem.needs_override_backup {
-                    let saved =
-                        save_override_backup(&env.backups_dir(), "module", &rem.key, expected)?;
-                    override_backups.push(OverrideBackup {
-                        path: rem.install_path.clone(),
-                        backup_path: saved,
-                    });
-                }
-                std::fs::remove_file(&rem.install_path)
-                    .map_err(|e| KithError::io(&rem.install_path, e))?;
-                prune_empty_parents(&rem.install_path, &modules_root);
-            }
-            if rem.remove_receipt {
-                receipts.assets.remove(&rem.key);
-                receipts.save(&env.receipts_path())?;
-            }
-        }
-
-        // 3. Write active assets, persisting receipts after each mutated write.
+        // 2. Write active assets BEFORE deleting old shape-swap physical paths so a mid-apply
+        // failure never leaves existing indexes pointing at a removed module file.
         for a in &plan.assets {
             if a.changed {
                 let current = read_regular_optional(&a.install_path, &env.data_dir)?;
@@ -1935,6 +2017,36 @@ pub fn apply_install(
                 },
             );
             if a.changed {
+                receipts.save(&env.receipts_path())?;
+            }
+        }
+
+        // 3. Remove retired assets & old shape-swap physical paths.
+        let modules_root = env.modules_install_dir();
+        for rem in &plan.asset_removals {
+            let current = read_regular_optional(&rem.install_path, &env.data_dir)?;
+            if current != rem.expected_bytes {
+                return Err(KithError::concurrent_conflict(
+                    &rem.install_path,
+                    "retired module asset changed on disk during apply; refusing to drop receipt",
+                ));
+            }
+            if let Some(ref expected) = rem.expected_bytes {
+                if rem.needs_override_backup {
+                    let saved =
+                        save_override_backup(&env.backups_dir(), "module", &rem.key, expected)?;
+                    override_backups.push(OverrideBackup {
+                        path: rem.install_path.clone(),
+                        backup_path: saved,
+                    });
+                }
+                assert_safe_target(&rem.install_path, &env.data_dir)?;
+                std::fs::remove_file(&rem.install_path)
+                    .map_err(|e| KithError::io(&rem.install_path, e))?;
+                prune_empty_parents(&rem.install_path, &modules_root);
+            }
+            if rem.remove_receipt {
+                receipts.assets.remove(&rem.key);
                 receipts.save(&env.receipts_path())?;
             }
         }
@@ -2011,24 +2123,19 @@ pub fn apply_install(
             .iter()
             .any(|t| t.runtime == RuntimeKind::Antigravity);
         if loaded.manifest.t3.link_antigravity && ag_active {
+            let receipts_path = env.receipts_path();
+            let state_dir = loaded.effective_t3_state_dir.clone();
             plan.bridge_actions =
-                link_antigravity_bridges(env, &loaded.effective_t3_state_dir, true, false)?;
-            let mut recorded_bridge = false;
-            for b in &plan.bridge_actions {
-                if b.outcome == BridgeActionOutcome::Linked {
+                link_antigravity_bridges_incremental(env, &state_dir, true, false, |b| {
                     receipts.bridge_links.insert(
                         ReceiptStore::target_key(&b.link_path),
                         BridgeLinkReceipt {
                             target: b.target_path.clone(),
-                            state_dir: loaded.effective_t3_state_dir.clone(),
+                            state_dir: state_dir.clone(),
                         },
                     );
-                    recorded_bridge = true;
-                }
-            }
-            if recorded_bridge {
-                receipts.save(&env.receipts_path())?;
-            }
+                    receipts.save(&receipts_path)
+                })?;
         }
 
         plan.override_backups = override_backups;
@@ -2123,12 +2230,8 @@ pub fn uninstall(env: &KithEnv, apply: bool, force: bool) -> Result<UninstallOut
         }
 
         let effective_t3_state_dir = resolve_uninstall_t3_state_dir(env);
-        let has_unowned_ag_bridge = has_unowned_antigravity_bridge(
-            env,
-            &effective_t3_state_dir,
-            &receipts,
-            &bridges_being_removed,
-        );
+        let has_unowned_ag_bridge =
+            has_unowned_antigravity_bridge(env, &effective_t3_state_dir, &bridges_being_removed);
 
         // Phase 1b: preflight every target and asset BEFORE mutating anything on disk.
         for (key, rec) in &receipts.targets {
@@ -2258,13 +2361,17 @@ pub fn uninstall(env: &KithEnv, apply: bool, force: bool) -> Result<UninstallOut
         if apply {
             // 2a. Remove kith-owned bridge symlinks BEFORE deleting target instruction files.
             for br in planned_bridges {
-                if br.remove_symlink
-                    && validate_owned_bridge_symlink(
+                if br.remove_symlink {
+                    if !validate_owned_bridge_symlink(
                         &br.link_path,
                         &br.expected_target,
                         &br.state_dir,
-                    )
-                {
+                    ) {
+                        return Err(KithError::concurrent_conflict(
+                            &br.link_path,
+                            "owned T3 Antigravity bridge symlink changed on disk during uninstall; rerun `kith uninstall`",
+                        ));
+                    }
                     std::fs::remove_file(&br.link_path)
                         .map_err(|e| KithError::io(&br.link_path, e))?;
                 }
@@ -2449,19 +2556,24 @@ fn resolve_uninstall_t3_state_dir(env: &KithEnv) -> PathBuf {
     env.t3_state_dir.clone()
 }
 
+fn bridge_profile_label(link_path: &Path) -> String {
+    link_path
+        .parent()
+        .and_then(Path::parent)
+        .and_then(Path::file_name)
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_else(|| link_path.display().to_string())
+}
+
 fn has_unowned_antigravity_bridge(
     env: &KithEnv,
     state_dir: &Path,
-    receipts: &ReceiptStore,
     removing_links: &BTreeSet<PathBuf>,
 ) -> bool {
     let discovery = discover_t3(env, state_dir);
     for home in discovery.antigravity_homes {
         if home.state == AntigravityBridgeState::Linked
             && !removing_links.contains(&home.agents_link_path)
-            && !receipts
-                .bridge_links
-                .contains_key(&ReceiptStore::target_key(&home.agents_link_path))
         {
             return true;
         }
