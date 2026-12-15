@@ -7,6 +7,7 @@ use serde_json::Value;
 use crate::config::RuntimeKind;
 use crate::env::{KithEnv, expand_tilde};
 use crate::error::{KithError, Result};
+use crate::fs_safe::assert_safe_target;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct T3ProviderInstance {
@@ -25,6 +26,18 @@ pub enum AntigravityBridgeState {
     WrongTarget { target: PathBuf },
     RegularFileConflict,
     Unreadable { error: String },
+}
+
+impl AntigravityBridgeState {
+    pub fn label(&self) -> String {
+        match self {
+            Self::Linked => "linked".into(),
+            Self::Missing => "missing".into(),
+            Self::WrongTarget { target } => format!("wrong_target: {}", target.display()),
+            Self::RegularFileConflict => "regular_file_conflict".into(),
+            Self::Unreadable { error } => format!("unreadable: {error}"),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -79,6 +92,18 @@ pub enum BridgeActionOutcome {
     Linked,
     SkippedConflict(String),
     FailedPrivilege(String),
+}
+
+impl BridgeActionOutcome {
+    pub fn label(&self) -> String {
+        match self {
+            Self::AlreadyLinked => "already_linked".into(),
+            Self::WouldLink => "would_link".into(),
+            Self::Linked => "linked".into(),
+            Self::SkippedConflict(reason) => format!("skipped_conflict: {reason}"),
+            Self::FailedPrivilege(reason) => format!("failed_privilege: {reason}"),
+        }
+    }
 }
 
 /// Strictly read-only inspection of T3 Code state under `state_dir` (default `~/.t3/userdata`).
@@ -377,7 +402,13 @@ pub fn link_antigravity_bridges(
             }
             AntigravityBridgeState::Missing => {
                 if !apply {
-                    BridgeActionOutcome::WouldLink
+                    if let Err(err) = assert_safe_target(&home.agents_link_path, state_dir) {
+                        BridgeActionOutcome::SkippedConflict(err.to_string())
+                    } else {
+                        BridgeActionOutcome::WouldLink
+                    }
+                } else if let Err(err) = assert_safe_target(&home.agents_link_path, state_dir) {
+                    BridgeActionOutcome::SkippedConflict(err.to_string())
                 } else {
                     if let Some(parent) = home.agents_link_path.parent() {
                         std::fs::create_dir_all(parent).map_err(|e| KithError::io(parent, e))?;

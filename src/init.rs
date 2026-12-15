@@ -1,9 +1,11 @@
 use std::path::PathBuf;
 
+use serde::Serialize;
+
 use crate::config::RuntimeKind;
 use crate::env::KithEnv;
 use crate::error::{KithError, Result};
-use crate::fs_safe::atomic_write;
+use crate::fs_safe::{atomic_write, save_first_touch_backup};
 use crate::markers::{RemoveOutcome, extract_block, remove_block};
 use crate::presets::build_starter;
 use crate::render::normalize_markdown;
@@ -19,7 +21,7 @@ const DEFAULT_GITATTRIBUTES: &str = "\
 *.pdf binary
 ";
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize)]
 pub struct DiscoveredInstructionFile {
     pub runtime: RuntimeKind,
     pub path: PathBuf,
@@ -28,11 +30,26 @@ pub struct DiscoveredInstructionFile {
     pub has_kith_block: bool,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize)]
+pub struct ImportedSource {
+    pub runtime: RuntimeKind,
+    pub path: PathBuf,
+}
+
+#[derive(Debug, Clone, Serialize)]
 pub struct InitReport {
+    pub report_schema: u32,
+    pub command: String,
+    pub kith_version: String,
+    pub os: String,
+    pub ok: bool,
     pub config_dir: PathBuf,
+    pub manifest_path: PathBuf,
+    pub core_path: PathBuf,
+    pub backed_up_files: Vec<PathBuf>,
     pub discovered_files: Vec<DiscoveredInstructionFile>,
-    pub imported_from: Option<(RuntimeKind, PathBuf)>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub imported_from: Option<ImportedSource>,
     pub examples_created: Vec<String>,
     pub antigravity_homes_found: usize,
     pub link_antigravity_enabled: bool,
@@ -45,6 +62,13 @@ impl InitReport {
             "Initialized kith config at {}\n",
             self.config_dir.display()
         ));
+
+        if !self.backed_up_files.is_empty() {
+            out.push_str("\nBacked up existing config files before overwriting:\n");
+            for b in &self.backed_up_files {
+                out.push_str(&format!("  - {}\n", b.display()));
+            }
+        }
 
         if !self.examples_created.is_empty() {
             out.push_str("\nCreated editable taste & judgment example modules:\n");
@@ -74,12 +98,12 @@ impl InitReport {
             }
         }
 
-        if let Some((rt, ref src)) = self.imported_from {
+        if let Some(ref imported) = self.imported_from {
             out.push_str(&format!(
                 "\nImported existing {} instructions from {} into {}.\n",
-                rt,
-                src.display(),
-                self.config_dir.join("core.md").display()
+                imported.runtime,
+                imported.path.display(),
+                self.core_path.display()
             ));
             out.push_str("Original runtime files were not modified.\n");
         } else if !self.discovered_files.is_empty() {
@@ -123,11 +147,20 @@ pub fn run_init(
     force: bool,
 ) -> Result<InitReport> {
     let manifest_path = env.config_dir.join("kith.toml");
-    if manifest_path.exists() && !force {
-        return Err(KithError::Config(format!(
-            "config already exists at {} (pass --force to re-initialize)",
-            manifest_path.display()
-        )));
+    let core_path = env.config_dir.join("core.md");
+    if !force {
+        if manifest_path.exists() {
+            return Err(KithError::Config(format!(
+                "config already exists at {} (pass --force to re-initialize; existing core.md will be backed up first)",
+                manifest_path.display()
+            )));
+        }
+        if core_path.exists() {
+            return Err(KithError::Config(format!(
+                "core.md already exists at {} (pass --force to overwrite; existing core.md will be backed up first)",
+                core_path.display()
+            )));
+        }
     }
 
     let discovered_files = scan_existing_runtime_files(env);
@@ -159,17 +192,21 @@ pub fn run_init(
 
     let starter = build_starter(RuntimeKind::ALL, link_antigravity, include_examples);
 
+    let mut backed_up_files = Vec::new();
+    if force && core_path.is_file() {
+        let existing_core = std::fs::read(&core_path).map_err(|e| KithError::io(&core_path, e))?;
+        let backup =
+            save_first_touch_backup(&env.backups_dir(), "kith", "core.md", &existing_core)?;
+        backed_up_files.push(backup);
+    }
+
     atomic_write(&manifest_path, starter.manifest_toml.as_bytes(), 0o600)?;
 
     let core_content = imported_core
         .as_ref()
         .map(|(_, _, text)| text.as_str())
         .unwrap_or(starter.core_md);
-    atomic_write(
-        &env.config_dir.join("core.md"),
-        core_content.as_bytes(),
-        0o600,
-    )?;
+    atomic_write(&core_path, core_content.as_bytes(), 0o600)?;
 
     std::fs::create_dir_all(env.config_dir.join("modules"))
         .map_err(|e| KithError::io(env.config_dir.join("modules"), e))?;
@@ -189,9 +226,17 @@ pub fn run_init(
     }
 
     Ok(InitReport {
+        report_schema: 1,
+        command: "init".to_string(),
+        kith_version: env!("CARGO_PKG_VERSION").to_string(),
+        os: std::env::consts::OS.to_string(),
+        ok: true,
         config_dir: env.config_dir.clone(),
+        manifest_path,
+        core_path,
+        backed_up_files,
         discovered_files,
-        imported_from: imported_core.map(|(rt, p, _)| (rt, p)),
+        imported_from: imported_core.map(|(runtime, path, _)| ImportedSource { runtime, path }),
         examples_created,
         antigravity_homes_found: t3.antigravity_homes.len(),
         link_antigravity_enabled: link_antigravity,

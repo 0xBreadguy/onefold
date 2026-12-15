@@ -10,6 +10,10 @@ fn kith_bin() -> PathBuf {
 
 fn run_kith(home: &Path, args: &[&str]) -> Output {
     Command::new(kith_bin())
+        .env_remove("KITH_HOME")
+        .env_remove("KITH_CONFIG_DIR")
+        .env_remove("KITH_DATA_DIR")
+        .env_remove("KITH_T3_STATE_DIR")
         .arg("--home")
         .arg(home)
         .args(args)
@@ -799,4 +803,340 @@ fn host_toml_acknowledges_unlinked_antigravity_and_drops_stale_cross_home_receip
     assert!(run_kith(home, &["install", "--apply"]).status.success());
     assert!(run_kith(home, &["doctor"]).status.success());
     assert!(!foreign_path.exists());
+}
+
+#[test]
+fn frontmatter_reserved_kith_markers_are_rejected_fail_closed() {
+    let tmp = TempDir::new().unwrap();
+    let home = tmp.path();
+    seed_runtime_dirs(home, &[".codex"]);
+
+    assert!(run_kith(home, &["init"]).status.success());
+    fs::write(
+        home.join(".config/kith/modules/bad.md"),
+        "---\nwhen: Normal trigger\ninline: Inject <!-- kith:end --> marker\n---\n\n# Bad\n",
+    )
+    .unwrap();
+
+    let render = run_kith(home, &["render", "--json"]);
+    assert_eq!(render.status.code(), Some(1));
+    let json: serde_json::Value = serde_json::from_slice(&render.stdout).unwrap();
+    assert_eq!(json["ok"], false);
+    assert_eq!(json["error"]["kind"], "config");
+    assert!(
+        json["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("reserved kith markers")
+    );
+    // Ensure nothing was written to dotfiles.
+    assert!(!home.join(".codex/AGENTS.md").exists());
+}
+
+#[test]
+fn why_surfaces_tampered_module_asset_health_and_provenance() {
+    let tmp = TempDir::new().unwrap();
+    let home = tmp.path();
+    seed_runtime_dirs(home, &[".claude"]);
+
+    assert!(run_kith(home, &["init", "--examples"]).status.success());
+    assert!(run_kith(home, &["install", "--apply"]).status.success());
+
+    // Tamper with the installed visual module body while keeping CLAUDE.md intact.
+    let installed_visual = home.join(".local/share/kith/modules/visual/module.md");
+    fs::write(&installed_visual, "ROGUE INSTALLED CONTENT\n").unwrap();
+
+    let why = run_kith(
+        home,
+        &["why", "--runtime", "claude", "--json", "restyle UI layout"],
+    );
+    assert!(why.status.success(), "stderr: {}", stderr_str(&why));
+    let json: serde_json::Value = serde_json::from_slice(&why.stdout).unwrap();
+    assert_eq!(json["command"], "why");
+    assert_eq!(json["matching_mode"], "heuristic");
+    assert_eq!(json["ok"], false);
+
+    let visual = json["runtimes"][0]["matched_modules"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["id"] == "visual")
+        .expect("visual module should match");
+    assert_eq!(visual["asset_health"], "tampered");
+    assert_eq!(visual["layer"], "base");
+    assert!(
+        visual["source_path"]
+            .as_str()
+            .unwrap()
+            .ends_with("module.md")
+    );
+    assert!(
+        json["runtimes"][0]["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|w| w.as_str().unwrap_or("").contains("tampered"))
+    );
+}
+
+#[test]
+fn init_force_protects_and_backs_up_existing_core_md() {
+    let tmp = TempDir::new().unwrap();
+    let home = tmp.path();
+
+    let core_path = home.join(".config/kith/core.md");
+    fs::create_dir_all(core_path.parent().unwrap()).unwrap();
+    let hand_authored = "# Hand-authored core\n\nDo not lose this.\n";
+    fs::write(&core_path, hand_authored).unwrap();
+
+    // Without --force, existing core.md refuses overwrite even if kith.toml is absent.
+    let refused = run_kith(home, &["init", "--json"]);
+    assert_eq!(refused.status.code(), Some(1));
+    let refused_json: serde_json::Value = serde_json::from_slice(&refused.stdout).unwrap();
+    assert_eq!(refused_json["ok"], false);
+    assert_eq!(refused_json["error"]["kind"], "config");
+    assert_eq!(fs::read_to_string(&core_path).unwrap(), hand_authored);
+
+    // With --force, core.md is backed up under backups/ before overwriting.
+    let forced = run_kith(home, &["init", "--force", "--json"]);
+    assert!(forced.status.success(), "stdout: {}", stdout_str(&forced));
+    let forced_json: serde_json::Value = serde_json::from_slice(&forced.stdout).unwrap();
+    assert_eq!(forced_json["ok"], true);
+    let backups = forced_json["backed_up_files"].as_array().unwrap();
+    assert_eq!(backups.len(), 1);
+    let backup_path = PathBuf::from(backups[0].as_str().unwrap());
+    assert_eq!(fs::read_to_string(&backup_path).unwrap(), hand_authored);
+}
+
+#[test]
+fn unreceipted_asset_requires_adopt_and_uninstall_preflights_assets_before_mutating_targets() {
+    let tmp = TempDir::new().unwrap();
+    let home = tmp.path();
+    seed_runtime_dirs(home, &[".codex"]);
+
+    assert!(run_kith(home, &["init", "--examples"]).status.success());
+
+    // Place an unreceipted file at the future installed asset path.
+    let rogue_asset = home.join(".local/share/kith/modules/writing.md");
+    fs::create_dir_all(rogue_asset.parent().unwrap()).unwrap();
+    fs::write(&rogue_asset, "unreceipted file\n").unwrap();
+
+    // Normal install must fail closed on unreceipted asset (matching doctor).
+    let blocked = run_kith(home, &["install", "--apply", "--json"]);
+    assert_eq!(blocked.status.code(), Some(1));
+    let blocked_json: serde_json::Value = serde_json::from_slice(&blocked.stdout).unwrap();
+    assert_eq!(blocked_json["error"]["kind"], "ownership_conflict");
+    assert!(
+        blocked_json["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("no ownership receipt")
+    );
+
+    // Adopting installs cleanly.
+    assert!(
+        run_kith(home, &["install", "--adopt", "--apply"])
+            .status
+            .success()
+    );
+    let codex_file = home.join(".codex/AGENTS.md");
+    let codex_before = fs::read_to_string(&codex_file).unwrap();
+
+    // Tamper ONLY with an installed asset, then run uninstall --apply without --force:
+    // preflight must fail BEFORE removing/modifying ~/.codex/AGENTS.md.
+    fs::write(&rogue_asset, "externally modified asset\n").unwrap();
+    let un = run_kith(home, &["uninstall", "--apply", "--json"]);
+    assert_eq!(un.status.code(), Some(1));
+    let un_json: serde_json::Value = serde_json::from_slice(&un.stdout).unwrap();
+    assert_eq!(un_json["error"]["kind"], "ownership_conflict");
+    assert_eq!(
+        fs::read_to_string(&codex_file).unwrap(),
+        codex_before,
+        "target file must remain untouched when uninstall preflight fails on an asset"
+    );
+}
+
+#[test]
+fn global_json_parity_and_install_diff_cover_all_commands() {
+    let tmp = TempDir::new().unwrap();
+    let home = tmp.path();
+    seed_runtime_dirs(home, &[".codex", ".claude"]);
+
+    // 1. init --examples --json (also verifies shared-source modules/kith.md compiles cleanly).
+    let init = run_kith(home, &["--json", "init", "--examples"]);
+    assert!(init.status.success(), "stdout: {}", stdout_str(&init));
+    let init_json: serde_json::Value = serde_json::from_slice(&init.stdout).unwrap();
+    assert_eq!(init_json["report_schema"], 1);
+    assert_eq!(init_json["command"], "init");
+    assert_eq!(init_json["ok"], true);
+    assert!(home.join(".config/kith/modules/kith.md").is_file());
+
+    // 2. render --json and render --explain --json
+    let render_block = run_kith(home, &["render", "--runtime", "codex", "--json"]);
+    assert!(render_block.status.success());
+    let rb_json: serde_json::Value = serde_json::from_slice(&render_block.stdout).unwrap();
+    assert_eq!(rb_json["command"], "render");
+    assert_eq!(rb_json["mode"], "block");
+    assert_eq!(rb_json["runtime"], "codex");
+    assert!(
+        rb_json["content"]
+            .as_str()
+            .unwrap()
+            .contains("<!-- kith:begin -->")
+    );
+
+    let explain = run_kith(home, &["render", "--explain", "--json"]);
+    assert!(explain.status.success());
+    let ex_json: serde_json::Value = serde_json::from_slice(&explain.stdout).unwrap();
+    assert_eq!(ex_json["command"], "render");
+    assert_eq!(ex_json["mode"], "explain");
+    assert!(ex_json["config_dir"].is_string());
+    assert!(
+        ex_json["modules"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|m| m["id"] == "kith" && m["source_path"].is_string())
+    );
+
+    // 3. install preview --json & apply --json
+    let preview = run_kith(home, &["install", "--json"]);
+    assert!(preview.status.success());
+    let prev_json: serde_json::Value = serde_json::from_slice(&preview.stdout).unwrap();
+    assert_eq!(prev_json["command"], "install");
+    assert_eq!(prev_json["applied"], false);
+    assert_eq!(prev_json["has_changes"], true);
+    assert_eq!(prev_json["targets"].as_array().unwrap().len(), 2);
+
+    let applied = run_kith(home, &["install", "--apply", "--json"]);
+    assert!(applied.status.success());
+    let app_json: serde_json::Value = serde_json::from_slice(&applied.stdout).unwrap();
+    assert_eq!(app_json["applied"], true);
+    assert_eq!(app_json["ok"], true);
+
+    // 4. Tamper with Codex block, then inspect with `kith install --diff --json`.
+    let codex_path = home.join(".codex/AGENTS.md");
+    let tampered = fs::read_to_string(&codex_path)
+        .unwrap()
+        .replace("Core context", "TAMPERED HEADER");
+    fs::write(&codex_path, tampered).unwrap();
+
+    let diff = run_kith(home, &["install", "--diff", "--json"]);
+    assert!(diff.status.success(), "stdout: {}", stdout_str(&diff));
+    let diff_json: serde_json::Value = serde_json::from_slice(&diff.stdout).unwrap();
+    assert_eq!(diff_json["command"], "install");
+    assert_eq!(diff_json["mode"], "diff");
+    assert_eq!(diff_json["has_conflicts"], true);
+    let codex_diff = diff_json["targets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["runtime"] == "codex")
+        .unwrap();
+    assert_eq!(codex_diff["status"], "tampered_conflict");
+    assert!(
+        codex_diff["diff"]
+            .as_str()
+            .unwrap()
+            .contains("-# TAMPERED HEADER")
+    );
+    assert!(
+        codex_diff["diff"]
+            .as_str()
+            .unwrap()
+            .contains("+# Core context")
+    );
+
+    // 5. t3 link-antigravity --json (empty state cleanly returns typed JSON).
+    let t3_out = run_kith(home, &["t3", "link-antigravity", "--json"]);
+    assert!(t3_out.status.success());
+    let t3_json: serde_json::Value = serde_json::from_slice(&t3_out.stdout).unwrap();
+    assert_eq!(t3_json["command"], "t3.link-antigravity");
+    assert_eq!(t3_json["ok"], true);
+    assert!(t3_json["actions"].as_array().unwrap().is_empty());
+
+    // Malformed kith.toml must fail t3 link-antigravity instead of silently falling back.
+    let manifest_path = home.join(".config/kith/kith.toml");
+    let good_manifest = fs::read_to_string(&manifest_path).unwrap();
+    fs::write(&manifest_path, "not valid toml ===\n").unwrap();
+    let t3_bad = run_kith(home, &["t3", "link-antigravity", "--json"]);
+    assert_eq!(t3_bad.status.code(), Some(1));
+    let t3_bad_json: serde_json::Value = serde_json::from_slice(&t3_bad.stdout).unwrap();
+    assert_eq!(t3_bad_json["ok"], false);
+    assert_eq!(t3_bad_json["error"]["kind"], "toml");
+    fs::write(&manifest_path, good_manifest).unwrap();
+
+    // 6. uninstall --force --json (preview then apply).
+    let un_prev = run_kith(home, &["uninstall", "--force", "--json"]);
+    assert!(un_prev.status.success());
+    let un_prev_json: serde_json::Value = serde_json::from_slice(&un_prev.stdout).unwrap();
+    assert_eq!(un_prev_json["command"], "uninstall");
+    assert_eq!(un_prev_json["applied"], false);
+    assert_eq!(un_prev_json["has_changes"], true);
+
+    let un_app = run_kith(home, &["uninstall", "--force", "--apply", "--json"]);
+    assert!(un_app.status.success());
+    let un_app_json: serde_json::Value = serde_json::from_slice(&un_app.stdout).unwrap();
+    assert_eq!(un_app_json["applied"], true);
+    assert_eq!(un_app_json["ok"], true);
+}
+
+#[test]
+fn render_explain_reports_measurement_error_on_non_utf8_target() {
+    let tmp = TempDir::new().unwrap();
+    let home = tmp.path();
+    seed_runtime_dirs(home, &[".gemini/config"]);
+
+    assert!(run_kith(home, &["init"]).status.success());
+    fs::write(home.join(".gemini/config/AGENTS.md"), [0xFF, 0xFE, 0x00]).unwrap();
+
+    let explain = run_kith(
+        home,
+        &["render", "--explain", "--runtime", "antigravity", "--json"],
+    );
+    assert!(explain.status.success());
+    let json: serde_json::Value = serde_json::from_slice(&explain.stdout).unwrap();
+    let row = &json["budgets"][0];
+    assert_eq!(row["runtime"], "antigravity");
+    assert!(
+        row["measurement_error"]
+            .as_str()
+            .unwrap()
+            .contains("not valid UTF-8")
+    );
+    assert!(row.get("antigravity_headroom").is_none());
+}
+
+#[cfg(unix)]
+#[test]
+fn broken_pipe_exits_cleanly_without_aborting() {
+    use std::process::Stdio;
+
+    let tmp = TempDir::new().unwrap();
+    let home = tmp.path();
+    seed_all_runtime_dirs(home);
+    assert!(run_kith(home, &["init", "--examples"]).status.success());
+
+    let mut child = Command::new(kith_bin())
+        .env_remove("KITH_HOME")
+        .env_remove("KITH_CONFIG_DIR")
+        .env_remove("KITH_DATA_DIR")
+        .env_remove("KITH_T3_STATE_DIR")
+        .arg("--home")
+        .arg(home)
+        .args(["render", "--explain", "--json"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn kith");
+
+    // Immediately close the reader end of stdout to trigger EPIPE.
+    drop(child.stdout.take());
+    let out = child.wait_with_output().expect("wait kith");
+    assert!(
+        out.status.success(),
+        "expected clean exit on broken pipe, got {:?}, stderr: {}",
+        out.status,
+        stderr_str(&out)
+    );
 }

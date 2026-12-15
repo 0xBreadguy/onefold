@@ -3,7 +3,7 @@
 # kith
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-[![Rust](https://img.shields.io/badge/rust-1.85%2B-orange.svg)](Cargo.toml)
+[![Rust](https://img.shields.io/badge/rust-1.88%2B-orange.svg)](Cargo.toml)
 
 *Now kith.* — a single-binary **portable context compiler** for [T3 Code](https://github.com/pingdotgg/t3code).
 
@@ -47,7 +47,7 @@ runtimes: [codex, claude, antigravity] # optional; omit for all enabled runtimes
 
 ## Quick start
 
-Install from source (Rust 1.85+):
+Install from source (Rust 1.88+):
 
 ```sh
 cargo install --locked --path .
@@ -59,7 +59,7 @@ Initialize `~/.config/kith/` (scans existing runtime files without modifying the
 
 ```sh
 kith init                  # neutral core.md + empty modules/
-kith init --examples       # adds editable engineering, writing, and visual taste examples
+kith init --examples       # adds editable engineering, writing, visual, and kith operator examples
 kith init --import claude  # copies an existing runtime file into core.md (non-destructive)
 ```
 
@@ -71,11 +71,12 @@ kith why "restyle the settings UI layout"
 kith why --runtime claude "refactor database module"
 ```
 
-Preview every change before writing a byte, then apply atomically with first-touch backups and SHA-256 receipts:
+Preview every change before writing a byte, inspect exact line diffs, then apply with per-file atomic writes, first-touch backups, and incremental SHA-256 receipts:
 
 ```sh
 kith install               # dry-run preview (shows preserved user lines & byte counts)
-kith install --apply       # atomic write + backups + receipts
+kith install --diff        # read-only line diff (including externally edited blocks)
+kith install --apply       # atomic per-file writes + backups + incremental receipts
 kith doctor                # verifies receipts (outdated vs tampered), 24 KB cap, T3 links
 ```
 
@@ -109,6 +110,12 @@ See the full **[Multi-machine guide](docs/multi-machine.md)** for bootstrap step
 - **Marked-block preservation:** Existing text outside `<!-- kith:begin -->` / `<!-- kith:end -->` stays untouched, with automatic first-touch backups under `~/.local/share/kith/backups/`.
 - **Dual-hash receipts:** `~/.local/share/kith/receipts.json` stores hashes only (`input_sha256` and per-target `block_sha256`), persisted incrementally per write to prevent partial-apply drift and distinguishing `outdated` config edits from `tampered` external edits inside a managed block.
 - **T3-aware read-only safety:** Never writes inside `~/.t3/userdata/providers/codex/*/shadow` (where replacing a symlink with a regular file breaks Codex startup), flags `~/.codex/AGENTS.override.md` shadowing, and warns about custom per-instance `homePath` configs.
+
+## Agent & automation ergonomics
+
+- **Global `--json` parity:** Every subcommand (`init`, `render`, `why`, `install`, `install --diff`, `uninstall`, `doctor`, `t3 link-antigravity`) accepts `--json` and emits a single flat JSON object on stdout (including structured error envelopes with `error.kind`, `error.message`, optional `error.path`, and `error.hint`).
+- **Predictable exit codes:** `kith doctor` exits `0` (ok), `1` (drift/findings), or `2` (evaluation error or CLI usage). All other commands exit `0` (ok/preview), `1` (error, conflict, or bridge failure), or `2` (CLI usage).
+- **Operator skill:** The repo includes [skills/kith/SKILL.md](skills/kith/SKILL.md) (and seeds it as `modules/kith.md` under `kith init --examples`) so agents operating with `kith` know the safe preview/diff/apply/doctor loop across single-host and multi-machine setups.
 
 ## Platform notes
 

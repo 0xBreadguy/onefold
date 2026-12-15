@@ -5,7 +5,7 @@ use serde::Serialize;
 
 use crate::config::{ANTIGRAVITY_RULE_BYTE_LIMIT, LoadedConfig, RuntimeKind};
 use crate::env::KithEnv;
-use crate::error::{KithError, Result};
+use crate::error::{CommandErrorDetail, KithError, Result};
 use crate::fs_safe::{read_regular_optional, with_reader_lock};
 use crate::install::{hash_asset_bytes, path_within_root};
 use crate::markers::extract_block;
@@ -16,7 +16,7 @@ use crate::targets::{CustomHomeWarning, SkippedRuntime, TargetPlan};
 
 pub const CURRENT_DOCTOR_REPORT_SCHEMA: u32 = 1;
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TargetHealth {
     Ok,
@@ -25,6 +25,19 @@ pub enum TargetHealth {
     Missing,
     Conflict,
     Orphaned,
+}
+
+impl TargetHealth {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Ok => "ok",
+            Self::Outdated => "outdated",
+            Self::Tampered => "tampered",
+            Self::Missing => "missing",
+            Self::Conflict => "conflict",
+            Self::Orphaned => "orphaned",
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -44,33 +57,26 @@ pub struct RetiredTargetRow {
 }
 
 #[derive(Debug, Clone, Serialize)]
-pub struct DoctorErrorDetail {
-    pub kind: String,
-    pub message: String,
-}
-
-#[derive(Debug, Clone, Serialize)]
 pub struct DoctorErrorReport {
     pub report_schema: u32,
+    pub command: String,
     pub kith_version: String,
     pub os: String,
     pub ok: bool,
     pub next_action: NextAction,
-    pub error: DoctorErrorDetail,
+    pub error: CommandErrorDetail,
 }
 
 impl DoctorErrorReport {
     pub fn from_error(err: &KithError) -> Self {
         Self {
             report_schema: CURRENT_DOCTOR_REPORT_SCHEMA,
+            command: "doctor".to_string(),
             kith_version: env!("CARGO_PKG_VERSION").to_string(),
             os: std::env::consts::OS.to_string(),
             ok: false,
             next_action: NextAction::Review,
-            error: DoctorErrorDetail {
-                kind: err.kind_slug().to_string(),
-                message: err.to_string(),
-            },
+            error: CommandErrorDetail::from_error(err),
         }
     }
 }
@@ -98,10 +104,12 @@ pub struct AssetDoctorRow {
 #[derive(Debug, Clone, Serialize)]
 pub struct DoctorReport {
     pub report_schema: u32,
+    pub command: String,
     pub kith_version: String,
     pub os: String,
     pub ok: bool,
     pub next_action: NextAction,
+    pub config_dir: PathBuf,
     pub base_input_sha256: String,
     pub input_sha256: String,
     pub block_sha256: String,
@@ -152,7 +160,7 @@ impl DoctorReport {
             out.push_str("    (none active on this host)\n");
         }
         for row in &self.targets {
-            let status = health_label(&row.health);
+            let status = row.health.as_str();
             let bytes = row
                 .total_bytes
                 .map(|b| format!("{b} B"))
@@ -193,7 +201,7 @@ impl DoctorReport {
                 out.push_str(&format!(
                     "    - {:<12} {:<9} {}\n",
                     r.runtime.as_str(),
-                    health_label(&r.health),
+                    r.health.as_str(),
                     r.path.display()
                 ));
                 for finding in &r.findings {
@@ -209,7 +217,7 @@ impl DoctorReport {
                 out.push_str(&format!(
                     "    - {:<28} {:<9} {}{}\n",
                     a.key,
-                    health_label(&a.health),
+                    a.health.as_str(),
                     a.path.display(),
                     bin_tag
                 ));
@@ -245,17 +253,6 @@ impl DoctorReport {
         }
 
         out
-    }
-}
-
-fn health_label(h: &TargetHealth) -> &'static str {
-    match h {
-        TargetHealth::Ok => "ok",
-        TargetHealth::Outdated => "outdated",
-        TargetHealth::Tampered => "tampered",
-        TargetHealth::Missing => "missing",
-        TargetHealth::Conflict => "conflict",
-        TargetHealth::Orphaned => "orphaned",
     }
 }
 
@@ -640,10 +637,12 @@ fn run_doctor_unlocked(
 
     Ok(DoctorReport {
         report_schema: CURRENT_DOCTOR_REPORT_SCHEMA,
+        command: "doctor".to_string(),
         kith_version: env!("CARGO_PKG_VERSION").to_string(),
         os: std::env::consts::OS.to_string(),
         ok: overall_ok,
         next_action,
+        config_dir: env.config_dir.clone(),
         base_input_sha256: bundle.base_input_sha256.clone(),
         input_sha256: bundle.input_sha256.clone(),
         block_sha256: bundle.block_sha256.clone(),

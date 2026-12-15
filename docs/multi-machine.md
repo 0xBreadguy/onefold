@@ -34,7 +34,7 @@ Keep `~/.config/kith/` strictly free of secrets, runtime auth JSONs, MCP server 
 
 ## 2. Installing & upgrading `kith` without lockstep deployments
 
-Install `kith` natively on each machine from source (Rust 1.85+):
+Install `kith` natively on each machine from source (Rust 1.88+):
 
 ```sh
 cargo install --locked --git https://github.com/0xBreadguy/kith

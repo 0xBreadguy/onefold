@@ -1,6 +1,8 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
+use serde::Serialize;
+
 use crate::config::{ANTIGRAVITY_RULE_BYTE_LIMIT, LoadedConfig, RuntimeKind};
 use crate::env::KithEnv;
 use crate::error::{KithError, Result};
@@ -10,7 +12,7 @@ use crate::fs_safe::{
 };
 use crate::markers::{RemoveOutcome, SpliceAction, extract_block, remove_block, splice_block};
 use crate::receipts::{AssetReceipt, ReceiptStore, TargetReceipt};
-use crate::render::{RenderedBundle, normalize_newlines, sha256_hex};
+use crate::render::{LayerDigest, RenderedBundle, normalize_newlines, sha256_hex};
 use crate::t3::{BridgeAction, link_antigravity_bridges};
 use crate::targets::{SkippedRuntime, TargetPlan};
 
@@ -43,6 +45,7 @@ pub struct PlannedTargetWrite {
     pub original_bytes: Option<Vec<u8>>,
     pub new_content: String,
     pub block_sha256: String,
+    pub managed_bytes: usize,
     pub preserved_user_lines: usize,
     pub total_bytes: usize,
     pub needs_first_touch_backup: bool,
@@ -69,7 +72,9 @@ pub struct PlannedAssetRemoval {
 
 #[derive(Debug, Clone)]
 pub struct InstallPlan {
+    pub config_dir: PathBuf,
     pub layer_labels: Vec<String>,
+    pub layers: Vec<LayerDigest>,
     pub host_config_path: Option<PathBuf>,
     pub targets: Vec<PlannedTargetWrite>,
     pub skipped_runtimes: Vec<SkippedRuntime>,
@@ -77,15 +82,152 @@ pub struct InstallPlan {
     pub assets: Vec<PlannedAssetWrite>,
     pub asset_removals: Vec<PlannedAssetRemoval>,
     pub bridge_actions: Vec<BridgeAction>,
+    pub base_input_sha256: String,
     pub block_sha256: String,
     pub input_sha256: String,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize)]
 pub struct UninstallItem {
     pub path: PathBuf,
     pub description: String,
     pub preserved_user_lines: usize,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct UninstallReport {
+    pub report_schema: u32,
+    pub command: String,
+    pub kith_version: String,
+    pub os: String,
+    pub ok: bool,
+    pub applied: bool,
+    pub has_changes: bool,
+    pub items: Vec<UninstallItem>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct InstallTargetView {
+    pub runtime: RuntimeKind,
+    pub path: PathBuf,
+    pub action: SpliceAction,
+    pub total_bytes: usize,
+    pub managed_bytes: usize,
+    pub unmanaged_bytes: usize,
+    pub preserved_user_lines: usize,
+    pub needs_first_touch_backup: bool,
+    pub block_sha256: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct InstallRetirementView {
+    pub runtime: RuntimeKind,
+    pub path: PathBuf,
+    pub action: String,
+    pub preserved_user_lines: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct InstallAssetView {
+    pub key: String,
+    pub path: PathBuf,
+    pub action: String,
+    pub is_binary: bool,
+    pub bytes: usize,
+    pub sha256: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct InstallAssetRemovalView {
+    pub key: String,
+    pub path: PathBuf,
+    pub remove_receipt: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct InstallReport {
+    pub report_schema: u32,
+    pub command: String,
+    pub kith_version: String,
+    pub os: String,
+    pub ok: bool,
+    pub applied: bool,
+    pub has_changes: bool,
+    pub config_dir: PathBuf,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub host_config_path: Option<PathBuf>,
+    pub base_input_sha256: String,
+    pub input_sha256: String,
+    pub block_sha256: String,
+    pub layers: Vec<LayerDigest>,
+    pub targets: Vec<InstallTargetView>,
+    pub skipped_runtimes: Vec<SkippedRuntime>,
+    pub target_retirements: Vec<InstallRetirementView>,
+    pub assets: Vec<InstallAssetView>,
+    pub asset_removals: Vec<InstallAssetRemovalView>,
+    pub bridge_actions: Vec<BridgeAction>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct InstallDiffTarget {
+    pub runtime: RuntimeKind,
+    pub path: PathBuf,
+    pub status: String,
+    pub has_diff: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub diff: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct InstallDiffReport {
+    pub report_schema: u32,
+    pub command: String,
+    pub mode: String,
+    pub kith_version: String,
+    pub os: String,
+    pub ok: bool,
+    pub has_changes: bool,
+    pub has_conflicts: bool,
+    pub config_dir: PathBuf,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub host_config_path: Option<PathBuf>,
+    pub base_input_sha256: String,
+    pub input_sha256: String,
+    pub targets: Vec<InstallDiffTarget>,
+    pub skipped_runtimes: Vec<SkippedRuntime>,
+}
+
+impl InstallDiffReport {
+    pub fn format_human(&self) -> String {
+        let mut out = String::new();
+        out.push_str("kith install --diff (read-only block diff)\n");
+        if self.targets.is_empty() {
+            out.push_str("  (no active runtime targets on this host)\n");
+            return out;
+        }
+        for t in &self.targets {
+            out.push_str(&format!(
+                "\n[{}] {} ({})\n",
+                t.runtime.as_str(),
+                t.path.display(),
+                t.status
+            ));
+            if let Some(ref note) = t.note {
+                out.push_str(&format!("  ! {note}\n"));
+            }
+            if let Some(ref diff) = t.diff {
+                out.push_str(diff);
+                if !diff.ends_with('\n') {
+                    out.push('\n');
+                }
+            }
+        }
+        out
+    }
 }
 
 impl InstallPlan {
@@ -110,6 +252,103 @@ impl InstallPlan {
                     | crate::t3::BridgeActionOutcome::FailedPrivilege(_)
             )
         })
+    }
+
+    pub fn to_report(&self, applied: bool) -> InstallReport {
+        InstallReport {
+            report_schema: 1,
+            command: "install".to_string(),
+            kith_version: env!("CARGO_PKG_VERSION").to_string(),
+            os: std::env::consts::OS.to_string(),
+            ok: !applied || !self.has_bridge_failures(),
+            applied,
+            has_changes: self.has_changes(),
+            config_dir: self.config_dir.clone(),
+            host_config_path: self.host_config_path.clone(),
+            base_input_sha256: self.base_input_sha256.clone(),
+            input_sha256: self.input_sha256.clone(),
+            block_sha256: self.block_sha256.clone(),
+            layers: self.layers.clone(),
+            targets: self
+                .targets
+                .iter()
+                .map(|t| InstallTargetView {
+                    runtime: t.runtime,
+                    path: t.path.clone(),
+                    action: t.action,
+                    total_bytes: t.total_bytes,
+                    managed_bytes: t.managed_bytes,
+                    unmanaged_bytes: t.total_bytes.saturating_sub(t.managed_bytes),
+                    preserved_user_lines: t.preserved_user_lines,
+                    needs_first_touch_backup: t.needs_first_touch_backup,
+                    block_sha256: t.block_sha256.clone(),
+                })
+                .collect(),
+            skipped_runtimes: self.skipped_runtimes.clone(),
+            target_retirements: self
+                .target_retirements
+                .iter()
+                .map(|r| match &r.action {
+                    TargetRetirementAction::DeleteFile => InstallRetirementView {
+                        runtime: r.runtime,
+                        path: r.path.clone(),
+                        action: "delete_file".into(),
+                        preserved_user_lines: 0,
+                        reason: None,
+                    },
+                    TargetRetirementAction::Rewrite {
+                        preserved_user_lines,
+                        ..
+                    } => InstallRetirementView {
+                        runtime: r.runtime,
+                        path: r.path.clone(),
+                        action: "strip_block".into(),
+                        preserved_user_lines: *preserved_user_lines,
+                        reason: None,
+                    },
+                    TargetRetirementAction::DropReceiptOnly { reason } => InstallRetirementView {
+                        runtime: r.runtime,
+                        path: r.path.clone(),
+                        action: "drop_receipt_only".into(),
+                        preserved_user_lines: 0,
+                        reason: Some(reason.clone()),
+                    },
+                })
+                .collect(),
+            assets: self
+                .assets
+                .iter()
+                .map(|a| {
+                    let action = if a.changed {
+                        if a.original_bytes.is_some() {
+                            "update"
+                        } else {
+                            "create"
+                        }
+                    } else {
+                        "unchanged"
+                    };
+                    InstallAssetView {
+                        key: a.key.clone(),
+                        path: a.install_path.clone(),
+                        action: action.into(),
+                        is_binary: a.is_binary,
+                        bytes: a.bytes.len(),
+                        sha256: a.sha256.clone(),
+                    }
+                })
+                .collect(),
+            asset_removals: self
+                .asset_removals
+                .iter()
+                .map(|r| InstallAssetRemovalView {
+                    key: r.key.clone(),
+                    path: r.install_path.clone(),
+                    remove_receipt: r.remove_receipt,
+                })
+                .collect(),
+            bridge_actions: self.bridge_actions.clone(),
+        }
     }
 
     pub fn format_preview(&self, apply: bool) -> String {
@@ -236,8 +475,8 @@ impl InstallPlan {
             out.push_str("\n  T3 Antigravity bridge links:\n");
             for b in &self.bridge_actions {
                 out.push_str(&format!(
-                    "    - [{:?}] {} -> {}\n",
-                    b.outcome,
+                    "    - [{}] {} -> {}\n",
+                    b.outcome.label(),
                     b.link_path.display(),
                     b.target_path.display()
                 ));
@@ -329,6 +568,7 @@ pub fn plan_install(
             original_bytes,
             new_content: outcome.new_content,
             block_sha256: rt_block.sha256.clone(),
+            managed_bytes: rt_block.content.len() + 1,
             preserved_user_lines: outcome.preserved_user_lines,
             total_bytes,
             needs_first_touch_backup,
@@ -471,17 +711,26 @@ pub fn plan_install(
         let original_bytes = read_regular_optional(&install_path, &env.data_dir)?;
         if let Some(ref existing) = original_bytes {
             let on_disk_sha = hash_asset_bytes(existing, is_binary);
-            if let Some(rec) = receipts.assets.get(&key)
-                && rec.install_path == install_path
-                && rec.sha256 != on_disk_sha
-                && !adopt
-            {
-                return Err(KithError::OwnershipConflict {
-                    path: install_path.clone(),
-                    reason:
-                        "installed module asset was modified externally; pass --adopt to overwrite"
-                            .into(),
-                });
+            match receipts.assets.get(&key) {
+                Some(rec) if rec.install_path == install_path => {
+                    if rec.sha256 != on_disk_sha && !adopt {
+                        return Err(KithError::OwnershipConflict {
+                            path: install_path.clone(),
+                            reason:
+                                "installed module asset was modified externally; pass --adopt to overwrite"
+                                    .into(),
+                        });
+                    }
+                }
+                _ if !adopt => {
+                    return Err(KithError::OwnershipConflict {
+                        path: install_path.clone(),
+                        reason:
+                            "found an existing installed module asset with no ownership receipt; inspect it or pass --adopt to take ownership"
+                                .into(),
+                    });
+                }
+                _ => {}
             }
         }
         let changed = original_bytes
@@ -545,7 +794,9 @@ pub fn plan_install(
     };
 
     Ok(InstallPlan {
+        config_dir: env.config_dir.clone(),
         layer_labels: bundle.layer_labels.clone(),
+        layers: bundle.layers.clone(),
         host_config_path: loaded.host_config_path.clone(),
         targets: planned_targets,
         skipped_runtimes: target_plan.skipped.clone(),
@@ -553,8 +804,163 @@ pub fn plan_install(
         assets: planned_assets,
         asset_removals,
         bridge_actions,
+        base_input_sha256: bundle.base_input_sha256.clone(),
         block_sha256: bundle.block_sha256.clone(),
         input_sha256: bundle.input_sha256.clone(),
+    })
+}
+
+/// Produce a read-only line diff comparing each active target's on-disk managed
+/// block against the newly compiled block, including externally modified or
+/// unreceipted blocks so users and agents can inspect before passing `--adopt`.
+pub fn diff_install(
+    env: &KithEnv,
+    loaded: &LoadedConfig,
+    bundle: &RenderedBundle,
+    target_plan: &TargetPlan,
+) -> Result<InstallDiffReport> {
+    let receipts = ReceiptStore::load(&env.receipts_path())?;
+    let mut rows = Vec::new();
+    let mut has_changes = false;
+    let mut has_conflicts = false;
+
+    for target in &target_plan.targets {
+        let rt_block = bundle.block_for(target.runtime);
+        let key = ReceiptStore::target_key(&target.instruction_path);
+        let receipt = receipts.targets.get(&key);
+
+        let original_bytes = match read_regular_optional(&target.instruction_path, &env.home_dir) {
+            Ok(b) => b,
+            Err(err) => {
+                has_conflicts = true;
+                rows.push(InstallDiffTarget {
+                    runtime: target.runtime,
+                    path: target.instruction_path.clone(),
+                    status: "conflict".into(),
+                    has_diff: false,
+                    note: Some(err.to_string()),
+                    diff: None,
+                });
+                continue;
+            }
+        };
+
+        let Some(bytes) = original_bytes else {
+            has_changes = true;
+            let diff = unified_line_diff("", &rt_block.content, "(absent)", "compiled");
+            rows.push(InstallDiffTarget {
+                runtime: target.runtime,
+                path: target.instruction_path.clone(),
+                status: "create".into(),
+                has_diff: true,
+                note: None,
+                diff: Some(diff),
+            });
+            continue;
+        };
+
+        let Ok(text) = String::from_utf8(bytes) else {
+            has_conflicts = true;
+            rows.push(InstallDiffTarget {
+                runtime: target.runtime,
+                path: target.instruction_path.clone(),
+                status: "conflict".into(),
+                has_diff: false,
+                note: Some("instruction file is not valid UTF-8".into()),
+                diff: None,
+            });
+            continue;
+        };
+
+        let extracted = match extract_block(&text, &target.instruction_path) {
+            Ok(e) => e,
+            Err(err) => {
+                has_conflicts = true;
+                rows.push(InstallDiffTarget {
+                    runtime: target.runtime,
+                    path: target.instruction_path.clone(),
+                    status: "marker_conflict".into(),
+                    has_diff: false,
+                    note: Some(err.to_string()),
+                    diff: None,
+                });
+                continue;
+            }
+        };
+
+        match extracted {
+            None => {
+                has_changes = true;
+                let diff = unified_line_diff("", &rt_block.content, "(no kith block)", "compiled");
+                rows.push(InstallDiffTarget {
+                    runtime: target.runtime,
+                    path: target.instruction_path.clone(),
+                    status: "append".into(),
+                    has_diff: true,
+                    note: Some("existing user text outside kith markers will be preserved".into()),
+                    diff: Some(diff),
+                });
+            }
+            Some((_, _, on_disk_block)) => {
+                let on_disk_sha = sha256_hex(on_disk_block.as_bytes());
+                let (status, note, conflict) = match receipt {
+                    None => (
+                        "unreceipted_conflict",
+                        Some("existing kith block has no ownership receipt; pass --adopt to take ownership".into()),
+                        true,
+                    ),
+                    Some(rec) if rec.block_sha256 != on_disk_sha => (
+                        "tampered_conflict",
+                        Some("managed kith block was edited externally since last install; review diff before passing --adopt".into()),
+                        true,
+                    ),
+                    Some(_) if on_disk_sha == rt_block.sha256 => ("unchanged", None, false),
+                    Some(_) => ("update", None, false),
+                };
+                if conflict {
+                    has_conflicts = true;
+                }
+                let block_differs = on_disk_block != rt_block.content;
+                if block_differs {
+                    has_changes = true;
+                }
+                let diff = if block_differs {
+                    Some(unified_line_diff(
+                        &on_disk_block,
+                        &rt_block.content,
+                        "on-disk kith block",
+                        "compiled kith block",
+                    ))
+                } else {
+                    None
+                };
+                rows.push(InstallDiffTarget {
+                    runtime: target.runtime,
+                    path: target.instruction_path.clone(),
+                    status: status.into(),
+                    has_diff: block_differs,
+                    note,
+                    diff,
+                });
+            }
+        }
+    }
+
+    Ok(InstallDiffReport {
+        report_schema: 1,
+        command: "install".to_string(),
+        mode: "diff".to_string(),
+        kith_version: env!("CARGO_PKG_VERSION").to_string(),
+        os: std::env::consts::OS.to_string(),
+        ok: !has_conflicts,
+        has_changes,
+        has_conflicts,
+        config_dir: env.config_dir.clone(),
+        host_config_path: loaded.host_config_path.clone(),
+        base_input_sha256: bundle.base_input_sha256.clone(),
+        input_sha256: bundle.input_sha256.clone(),
+        targets: rows,
+        skipped_runtimes: target_plan.skipped.clone(),
     })
 }
 
@@ -597,6 +1003,17 @@ pub fn apply_install(
                 });
             }
         }
+        for rem in &plan.asset_removals {
+            let current = read_regular_optional(&rem.install_path, &env.data_dir)?;
+            if current.as_deref() != Some(rem.expected_bytes.as_slice()) {
+                return Err(KithError::OwnershipConflict {
+                    path: rem.install_path.clone(),
+                    reason:
+                        "retired module asset changed on disk between preview and apply; rerun `kith install`"
+                            .into(),
+                });
+            }
+        }
 
         // 1. Retire disabled runtime blocks FIRST (before removing assets those blocks may reference).
         // Persist receipts incrementally after each mutation so a mid-run failure never causes false `tampered`.
@@ -620,11 +1037,15 @@ pub fn apply_install(
         let modules_root = env.modules_install_dir();
         for rem in &plan.asset_removals {
             let current = read_regular_optional(&rem.install_path, &env.data_dir)?;
-            if current.as_deref() == Some(rem.expected_bytes.as_slice()) {
-                std::fs::remove_file(&rem.install_path)
-                    .map_err(|e| KithError::io(&rem.install_path, e))?;
-                prune_empty_parents(&rem.install_path, &modules_root);
+            if current.as_deref() != Some(rem.expected_bytes.as_slice()) {
+                return Err(KithError::OwnershipConflict {
+                    path: rem.install_path.clone(),
+                    reason: "retired module asset changed on disk during apply; refusing to drop receipt".into(),
+                });
             }
+            std::fs::remove_file(&rem.install_path)
+                .map_err(|e| KithError::io(&rem.install_path, e))?;
+            prune_empty_parents(&rem.install_path, &modules_root);
             if rem.remove_receipt {
                 receipts.assets.remove(&rem.key);
                 receipts.save(&env.receipts_path())?;
@@ -706,13 +1127,20 @@ pub fn apply_install(
     })
 }
 
+enum PlannedUninstallTargetOp {
+    DeleteFile(PathBuf),
+    Rewrite { path: PathBuf, new_content: String },
+    DropReceiptOnly,
+}
+
 pub fn uninstall(env: &KithEnv, apply: bool, force: bool) -> Result<Vec<UninstallItem>> {
     let run = || -> Result<Vec<UninstallItem>> {
         let mut receipts = ReceiptStore::load(&env.receipts_path())?;
         let mut items = Vec::new();
-        let mut keys_to_remove = Vec::new();
-        let mut assets_to_remove = Vec::new();
+        let mut planned_targets: Vec<(String, PlannedUninstallTargetOp)> = Vec::new();
+        let mut planned_assets: Vec<(String, Option<PathBuf>)> = Vec::new();
 
+        // Phase 1: preflight every target and asset BEFORE mutating anything on disk.
         for (key, rec) in &receipts.targets {
             let path = PathBuf::from(key);
             if !path_within_root(&path, &env.home_dir) {
@@ -721,17 +1149,18 @@ pub fn uninstall(env: &KithEnv, apply: bool, force: bool) -> Result<Vec<Uninstal
                     description: "drop stale receipt outside current home directory".into(),
                     preserved_user_lines: 0,
                 });
-                keys_to_remove.push(key.clone());
+                planned_targets.push((key.clone(), PlannedUninstallTargetOp::DropReceiptOnly));
                 continue;
             }
             let Some(bytes) = read_regular_optional(&path, &env.home_dir)? else {
-                keys_to_remove.push(key.clone());
+                planned_targets.push((key.clone(), PlannedUninstallTargetOp::DropReceiptOnly));
                 continue;
             };
             let text = String::from_utf8(bytes).map_err(|_| {
                 KithError::Config(format!("file is not valid UTF-8: {}", path.display()))
             })?;
 
+            let mut op = PlannedUninstallTargetOp::DropReceiptOnly;
             if let Some((_, _, block)) = extract_block(&text, &path)? {
                 let on_disk_sha = sha256_hex(block.as_bytes());
                 if on_disk_sha != rec.block_sha256 && !force {
@@ -748,9 +1177,7 @@ pub fn uninstall(env: &KithEnv, apply: bool, force: bool) -> Result<Vec<Uninstal
                             description: "remove file (contained only kith block)".into(),
                             preserved_user_lines: 0,
                         });
-                        if apply {
-                            std::fs::remove_file(&path).map_err(|e| KithError::io(&path, e))?;
-                        }
+                        op = PlannedUninstallTargetOp::DeleteFile(path.clone());
                     }
                     RemoveOutcome::Rewrite {
                         new_content,
@@ -763,16 +1190,16 @@ pub fn uninstall(env: &KithEnv, apply: bool, force: bool) -> Result<Vec<Uninstal
                             ),
                             preserved_user_lines,
                         });
-                        if apply {
-                            atomic_write(&path, new_content.as_bytes(), 0o600)?;
-                        }
+                        op = PlannedUninstallTargetOp::Rewrite {
+                            path: path.clone(),
+                            new_content,
+                        };
                     }
                 }
             }
-            keys_to_remove.push(key.clone());
+            planned_targets.push((key.clone(), op));
         }
 
-        let modules_root = env.modules_install_dir();
         for (key, rec) in &receipts.assets {
             if let Some(bytes) = read_regular_optional(&rec.install_path, &env.data_dir)? {
                 let on_disk_sha = hash_asset_bytes(&bytes, rec.is_binary);
@@ -787,23 +1214,39 @@ pub fn uninstall(env: &KithEnv, apply: bool, force: bool) -> Result<Vec<Uninstal
                     description: format!("remove installed asset '{key}'"),
                     preserved_user_lines: 0,
                 });
-                if apply {
-                    std::fs::remove_file(&rec.install_path)
-                        .map_err(|e| KithError::io(&rec.install_path, e))?;
-                    prune_empty_parents(&rec.install_path, &modules_root);
-                }
+                planned_assets.push((key.clone(), Some(rec.install_path.clone())));
+            } else {
+                planned_assets.push((key.clone(), None));
             }
-            assets_to_remove.push(key.clone());
         }
 
+        // Phase 2: apply validated mutations and persist receipts incrementally.
         if apply {
-            for k in keys_to_remove {
-                receipts.targets.remove(&k);
+            let modules_root = env.modules_install_dir();
+            for (key, op) in planned_targets {
+                match op {
+                    PlannedUninstallTargetOp::DeleteFile(path) => {
+                        assert_safe_target(&path, &env.home_dir)?;
+                        std::fs::remove_file(&path).map_err(|e| KithError::io(&path, e))?;
+                    }
+                    PlannedUninstallTargetOp::Rewrite { path, new_content } => {
+                        assert_safe_target(&path, &env.home_dir)?;
+                        atomic_write(&path, new_content.as_bytes(), 0o600)?;
+                    }
+                    PlannedUninstallTargetOp::DropReceiptOnly => {}
+                }
+                receipts.targets.remove(&key);
+                receipts.save(&env.receipts_path())?;
             }
-            for a in assets_to_remove {
-                receipts.assets.remove(&a);
+            for (key, maybe_path) in planned_assets {
+                if let Some(path) = maybe_path {
+                    assert_safe_target(&path, &env.data_dir)?;
+                    std::fs::remove_file(&path).map_err(|e| KithError::io(&path, e))?;
+                    prune_empty_parents(&path, &modules_root);
+                }
+                receipts.assets.remove(&key);
+                receipts.save(&env.receipts_path())?;
             }
-            receipts.save(&env.receipts_path())?;
         }
 
         Ok(items)
@@ -814,6 +1257,131 @@ pub fn uninstall(env: &KithEnv, apply: bool, force: bool) -> Result<Vec<Uninstal
     } else {
         run()
     }
+}
+
+fn unified_line_diff(old: &str, new: &str, old_label: &str, new_label: &str) -> String {
+    let old_lines: Vec<&str> = if old.is_empty() {
+        Vec::new()
+    } else {
+        old.lines().collect()
+    };
+    let new_lines: Vec<&str> = if new.is_empty() {
+        Vec::new()
+    } else {
+        new.lines().collect()
+    };
+
+    let mut out = format!("--- {old_label}\n+++ {new_label}\n");
+    if old_lines.len() * new_lines.len() > 250_000 {
+        // Fallback for unusually large blocks to keep diff computation fast and bounded.
+        for l in &old_lines {
+            out.push_str(&format!("-{l}\n"));
+        }
+        for l in &new_lines {
+            out.push_str(&format!("+{l}\n"));
+        }
+        return out;
+    }
+
+    let n = old_lines.len();
+    let m = new_lines.len();
+    let mut dp = vec![vec![0usize; m + 1]; n + 1];
+    for i in (0..n).rev() {
+        for j in (0..m).rev() {
+            dp[i][j] = if old_lines[i] == new_lines[j] {
+                dp[i + 1][j + 1] + 1
+            } else {
+                dp[i + 1][j].max(dp[i][j + 1])
+            };
+        }
+    }
+
+    #[derive(Clone, Copy)]
+    enum Edit<'a> {
+        Equal(&'a str),
+        Delete(&'a str),
+        Insert(&'a str),
+    }
+
+    let mut edits = Vec::with_capacity(n + m);
+    let (mut i, mut j) = (0, 0);
+    while i < n && j < m {
+        if old_lines[i] == new_lines[j] {
+            edits.push(Edit::Equal(old_lines[i]));
+            i += 1;
+            j += 1;
+        } else if dp[i + 1][j] >= dp[i][j + 1] {
+            edits.push(Edit::Delete(old_lines[i]));
+            i += 1;
+        } else {
+            edits.push(Edit::Insert(new_lines[j]));
+            j += 1;
+        }
+    }
+    while i < n {
+        edits.push(Edit::Delete(old_lines[i]));
+        i += 1;
+    }
+    while j < m {
+        edits.push(Edit::Insert(new_lines[j]));
+        j += 1;
+    }
+
+    let context = 3usize;
+    let changed_indices: Vec<usize> = edits
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, e)| (!matches!(e, Edit::Equal(_))).then_some(idx))
+        .collect();
+    if changed_indices.is_empty() {
+        return String::new();
+    }
+
+    let mut hunks: Vec<(usize, usize)> = Vec::new();
+    for idx in changed_indices {
+        let start = idx.saturating_sub(context);
+        let end = (idx + context + 1).min(edits.len());
+        if let Some(last) = hunks.last_mut()
+            && start <= last.1
+        {
+            last.1 = last.1.max(end);
+        } else {
+            hunks.push((start, end));
+        }
+    }
+
+    for (start, end) in hunks {
+        let old_start = edits[..start]
+            .iter()
+            .filter(|e| !matches!(e, Edit::Insert(_)))
+            .count()
+            + 1;
+        let new_start = edits[..start]
+            .iter()
+            .filter(|e| !matches!(e, Edit::Delete(_)))
+            .count()
+            + 1;
+        let old_count = edits[start..end]
+            .iter()
+            .filter(|e| !matches!(e, Edit::Insert(_)))
+            .count();
+        let new_count = edits[start..end]
+            .iter()
+            .filter(|e| !matches!(e, Edit::Delete(_)))
+            .count();
+        out.push_str(&format!(
+            "@@ -{old_start},{old_count} +{new_start},{new_count} @@\n"
+        ));
+        for e in &edits[start..end] {
+            match e {
+                Edit::Equal(l) => out.push_str(&format!(" {l}\n")),
+                Edit::Delete(l) => out.push_str(&format!("-{l}\n")),
+                Edit::Insert(l) => out.push_str(&format!("+{l}\n")),
+            }
+        }
+    }
+
+    out
 }
 
 pub fn hash_asset_bytes(bytes: &[u8], is_binary: bool) -> String {

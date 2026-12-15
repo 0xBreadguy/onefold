@@ -1,17 +1,20 @@
 #![forbid(unsafe_code)]
 
+use std::io::{self, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::{Args, Parser, Subcommand};
+use serde::Serialize;
 
 use kith::config::{LoadedConfig, RuntimeKind};
 use kith::doctor::{DoctorErrorReport, run_doctor};
 use kith::env::KithEnv;
+use kith::error::{CommandErrorReport, KithError};
 use kith::init::run_init;
-use kith::install::{apply_install, plan_install, uninstall};
+use kith::install::{UninstallReport, apply_install, diff_install, plan_install, uninstall};
 use kith::render::render_bundle;
-use kith::t3::link_antigravity_bridges;
+use kith::t3::{BridgeAction, BridgeActionOutcome, link_antigravity_bridges};
 use kith::targets::resolve_targets;
 use kith::why::run_why;
 
@@ -38,6 +41,10 @@ struct Cli {
     #[arg(long, global = true)]
     t3_state_dir: Option<PathBuf>,
 
+    /// Emit machine-readable JSON to stdout (including structured error envelopes).
+    #[arg(long, global = true)]
+    json: bool,
+
     #[command(subcommand)]
     command: Commands,
 }
@@ -53,7 +60,7 @@ enum Commands {
     /// Inspect what an agent knows for a task, which modules trigger, and what is excluded or shadowed.
     Why(WhyArgs),
 
-    /// Preview or apply compiled instruction blocks and on-demand modules across runtimes.
+    /// Preview, diff, or apply compiled instruction blocks and on-demand modules across runtimes.
     Install(InstallArgs),
 
     /// Cleanly remove kith-managed blocks and owned module assets while preserving user content.
@@ -66,9 +73,25 @@ enum Commands {
     T3(T3Args),
 }
 
+impl Commands {
+    fn command_name(&self) -> &'static str {
+        match self {
+            Commands::Init(_) => "init",
+            Commands::Render(_) => "render",
+            Commands::Why(_) => "why",
+            Commands::Install(_) => "install",
+            Commands::Uninstall(_) => "uninstall",
+            Commands::Doctor(_) => "doctor",
+            Commands::T3(t3) => match t3.command {
+                T3Commands::LinkAntigravity { .. } => "t3.link-antigravity",
+            },
+        }
+    }
+}
+
 #[derive(Debug, Args)]
 struct InitArgs {
-    /// Include editable taste & judgment example modules (engineering, writing, visual + references).
+    /// Include editable taste & judgment example modules (engineering, writing, visual + references, kith operator guide).
     #[arg(long)]
     examples: bool,
 
@@ -80,7 +103,7 @@ struct InitArgs {
     #[arg(long)]
     link_antigravity: bool,
 
-    /// Overwrite an existing ~/.config/kith/kith.toml.
+    /// Overwrite existing kith.toml, core.md (backed up first), and selected example files.
     #[arg(long)]
     force: bool,
 }
@@ -110,10 +133,6 @@ struct WhyArgs {
     #[arg(long)]
     runtime: Option<RuntimeKind>,
 
-    /// Emit machine-readable JSON.
-    #[arg(long)]
-    json: bool,
-
     /// Task description to evaluate against module `when:` triggers.
     task: String,
 }
@@ -123,6 +142,10 @@ struct InstallArgs {
     /// Apply planned changes atomically (without --apply, runs a read-only preview).
     #[arg(long)]
     apply: bool,
+
+    /// Show a read-only line diff between each on-disk managed block and the compiled block (including tampered blocks).
+    #[arg(long)]
+    diff: bool,
 
     /// Adopt an existing unmanaged or externally edited kith block.
     #[arg(long)]
@@ -157,10 +180,6 @@ struct DoctorArgs {
     /// Probe runtime CLI binaries on PATH (without launching any model prompts).
     #[arg(long)]
     probe: bool,
-
-    /// Emit machine-readable JSON.
-    #[arg(long)]
-    json: bool,
 }
 
 #[derive(Debug, Args)]
@@ -179,18 +198,52 @@ enum T3Commands {
     },
 }
 
+#[derive(Debug, Clone, Serialize)]
+struct LinkAntigravityReport {
+    report_schema: u32,
+    command: String,
+    kith_version: String,
+    os: String,
+    ok: bool,
+    applied: bool,
+    state_dir: PathBuf,
+    actions: Vec<BridgeAction>,
+}
+
 fn main() -> ExitCode {
     let cli = Cli::parse();
+    let json = cli.json;
+    let command_name = cli.command.command_name();
+    let is_doctor = matches!(cli.command, Commands::Doctor(_));
+
     match run(cli) {
         Ok(code) => code,
         Err(err) => {
-            eprintln!("kith: {err}");
-            ExitCode::from(1)
+            if json {
+                if is_doctor {
+                    let envelope = DoctorErrorReport::from_error(&err);
+                    write_json(&envelope);
+                } else {
+                    let envelope = CommandErrorReport::from_error(command_name, &err);
+                    write_json(&envelope);
+                }
+            } else {
+                write_stderr_line(&format!("kith: {err}"));
+                if let Some(hint) = err.hint() {
+                    write_stderr_line(&format!("hint: {hint}"));
+                }
+            }
+            if is_doctor {
+                ExitCode::from(2)
+            } else {
+                ExitCode::from(1)
+            }
         }
     }
 }
 
 fn run(cli: Cli) -> kith::error::Result<ExitCode> {
+    let json = cli.json;
     let env = KithEnv::resolve(
         cli.home.as_deref(),
         cli.config_dir.as_deref(),
@@ -207,7 +260,11 @@ fn run(cli: Cli) -> kith::error::Result<ExitCode> {
                 args.link_antigravity,
                 args.force,
             )?;
-            print!("{}", report.format_summary());
+            if json {
+                write_json(&report);
+            } else {
+                write_stdout(&report.format_summary());
+            }
             Ok(ExitCode::SUCCESS)
         }
         Commands::Render(args) => {
@@ -217,20 +274,25 @@ fn run(cli: Cli) -> kith::error::Result<ExitCode> {
             if let Some(rt) = args.runtime
                 && !bundle.blocks_by_runtime.contains_key(&rt)
             {
-                return Err(kith::error::KithError::Config(format!(
+                return Err(KithError::Config(format!(
                     "runtime '{rt}' is not enabled in {}",
                     loaded.manifest_path.display()
                 )));
             }
             if args.explain {
-                print!(
-                    "{}",
-                    bundle.format_explain(&env, &target_plan, args.runtime)
-                );
+                if json {
+                    let report = bundle.explain_report(&env, &target_plan, args.runtime);
+                    write_json(&report);
+                } else {
+                    write_stdout(&bundle.format_explain(&env, &target_plan, args.runtime));
+                }
+            } else if json {
+                let report = bundle.block_report(&env, args.runtime);
+                write_json(&report);
             } else if let Some(rt) = args.runtime {
-                println!("{}", bundle.block_for(rt).content);
+                writeln_stdout(&bundle.block_for(rt).content);
             } else {
-                println!("{}", bundle.managed_block);
+                writeln_stdout(&bundle.managed_block);
             }
             Ok(ExitCode::SUCCESS)
         }
@@ -240,7 +302,7 @@ fn run(cli: Cli) -> kith::error::Result<ExitCode> {
             if let Some(rt) = args.runtime
                 && !bundle.blocks_by_runtime.contains_key(&rt)
             {
-                return Err(kith::error::KithError::Config(format!(
+                return Err(KithError::Config(format!(
                     "runtime '{rt}' is not enabled in {}",
                     loaded.manifest_path.display()
                 )));
@@ -254,25 +316,37 @@ fn run(cli: Cli) -> kith::error::Result<ExitCode> {
                 args.runtime,
                 &args.task,
             )?;
-            if args.json {
-                println!(
-                    "{}",
-                    serde_json::to_string_pretty(&report).expect("why report serializes")
-                );
+            if json {
+                write_json(&report);
             } else {
-                print!("{}", report.format_human());
+                write_stdout(&report.format_human());
             }
             Ok(ExitCode::SUCCESS)
         }
         Commands::Install(args) => {
-            if args.unattended && !args.apply {
-                return Err(kith::error::KithError::Config(
-                    "--unattended requires --apply".into(),
+            if args.diff && (args.apply || args.unattended) {
+                return Err(KithError::Config(
+                    "--diff is read-only and cannot be combined with --apply or --unattended"
+                        .into(),
                 ));
+            }
+            if args.unattended && !args.apply {
+                return Err(KithError::Config("--unattended requires --apply".into()));
             }
             let loaded = LoadedConfig::load(&env, &args.overlays)?;
             let bundle = render_bundle(&env, &loaded)?;
             let target_plan = resolve_targets(&env, &loaded);
+
+            if args.diff {
+                let report = diff_install(&env, &loaded, &bundle, &target_plan)?;
+                if json {
+                    write_json(&report);
+                } else {
+                    write_stdout(&report.format_human());
+                }
+                return Ok(ExitCode::SUCCESS);
+            }
+
             let plan = plan_install(
                 &env,
                 &loaded,
@@ -283,110 +357,130 @@ fn run(cli: Cli) -> kith::error::Result<ExitCode> {
             )?;
             if args.apply {
                 let applied = apply_install(&env, &loaded, plan)?;
-                print!("{}", applied.format_preview(true));
+                if json {
+                    write_json(&applied.to_report(true));
+                } else {
+                    write_stdout(&applied.format_preview(true));
+                }
                 if applied.has_bridge_failures() {
                     return Ok(ExitCode::from(1));
                 }
+            } else if json {
+                write_json(&plan.to_report(false));
             } else {
-                print!("{}", plan.format_preview(false));
+                write_stdout(&plan.format_preview(false));
             }
             Ok(ExitCode::SUCCESS)
         }
         Commands::Uninstall(args) => {
             let items = uninstall(&env, args.apply, args.force)?;
-            if items.is_empty() {
-                println!("kith uninstall: nothing to remove");
+            if json {
+                let report = UninstallReport {
+                    report_schema: 1,
+                    command: "uninstall".to_string(),
+                    kith_version: env!("CARGO_PKG_VERSION").to_string(),
+                    os: std::env::consts::OS.to_string(),
+                    ok: true,
+                    applied: args.apply,
+                    has_changes: !items.is_empty(),
+                    items,
+                };
+                write_json(&report);
                 return Ok(ExitCode::SUCCESS);
             }
-            println!(
+            if items.is_empty() {
+                writeln_stdout("kith uninstall: nothing to remove");
+                return Ok(ExitCode::SUCCESS);
+            }
+            writeln_stdout(&format!(
                 "kith uninstall ({})",
                 if args.apply {
                     "applied"
                 } else {
                     "preview — pass --apply to remove"
                 }
-            );
+            ));
             for item in &items {
-                println!("  - {}: {}", item.path.display(), item.description);
+                writeln_stdout(&format!(
+                    "  - {}: {}",
+                    item.path.display(),
+                    item.description
+                ));
             }
             Ok(ExitCode::SUCCESS)
         }
         Commands::Doctor(args) => {
-            let eval = (|| -> kith::error::Result<kith::doctor::DoctorReport> {
-                let loaded = LoadedConfig::load(&env, &args.overlays)?;
-                let bundle = render_bundle(&env, &loaded)?;
-                let target_plan = resolve_targets(&env, &loaded);
-                run_doctor(&env, &loaded, &bundle, &target_plan, args.probe)
-            })();
-
-            match eval {
-                Ok(report) => {
-                    if args.json {
-                        println!(
-                            "{}",
-                            serde_json::to_string_pretty(&report)
-                                .expect("doctor report serializes")
-                        );
-                    } else {
-                        print!("{}", report.format_human());
-                    }
-                    Ok(if report.ok {
-                        ExitCode::SUCCESS
-                    } else {
-                        ExitCode::from(1)
-                    })
-                }
-                Err(err) => {
-                    if args.json {
-                        let envelope = DoctorErrorReport::from_error(&err);
-                        println!(
-                            "{}",
-                            serde_json::to_string_pretty(&envelope)
-                                .expect("doctor error envelope serializes")
-                        );
-                    } else {
-                        eprintln!("kith: {err}");
-                    }
-                    Ok(ExitCode::from(2))
-                }
+            let loaded = LoadedConfig::load(&env, &args.overlays)?;
+            let bundle = render_bundle(&env, &loaded)?;
+            let target_plan = resolve_targets(&env, &loaded);
+            let report = run_doctor(&env, &loaded, &bundle, &target_plan, args.probe)?;
+            if json {
+                write_json(&report);
+            } else {
+                write_stdout(&report.format_human());
             }
+            Ok(if report.ok {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::from(1)
+            })
         }
         Commands::T3(args) => match args.command {
             T3Commands::LinkAntigravity { apply } => {
-                let state_dir = LoadedConfig::load(&env, &[])
-                    .map(|c| c.effective_t3_state_dir)
-                    .unwrap_or_else(|_| env.t3_state_dir.clone());
+                let manifest_path = env.config_dir.join("kith.toml");
+                let state_dir = if manifest_path.exists() {
+                    LoadedConfig::load(&env, &[])?.effective_t3_state_dir
+                } else {
+                    env.t3_state_dir.clone()
+                };
                 let actions = link_antigravity_bridges(&env, &state_dir, apply)?;
+                let had_problem = actions.iter().any(|a| {
+                    matches!(
+                        a.outcome,
+                        BridgeActionOutcome::SkippedConflict(_)
+                            | BridgeActionOutcome::FailedPrivilege(_)
+                    )
+                });
+                if json {
+                    let report = LinkAntigravityReport {
+                        report_schema: 1,
+                        command: "t3.link-antigravity".to_string(),
+                        kith_version: env!("CARGO_PKG_VERSION").to_string(),
+                        os: std::env::consts::OS.to_string(),
+                        ok: !had_problem,
+                        applied: apply,
+                        state_dir,
+                        actions,
+                    };
+                    write_json(&report);
+                    return Ok(if had_problem {
+                        ExitCode::from(1)
+                    } else {
+                        ExitCode::SUCCESS
+                    });
+                }
                 if actions.is_empty() {
-                    println!(
+                    writeln_stdout(&format!(
                         "kith t3 link-antigravity: no T3 Antigravity provider homes found under {}",
                         state_dir.display()
-                    );
+                    ));
                     return Ok(ExitCode::SUCCESS);
                 }
-                println!(
+                writeln_stdout(&format!(
                     "kith t3 link-antigravity ({})",
                     if apply {
                         "applied"
                     } else {
                         "preview — pass --apply to create links"
                     }
-                );
-                let mut had_problem = false;
+                ));
                 for a in &actions {
-                    println!(
-                        "  - [{:?}] {} -> {}",
-                        a.outcome,
+                    writeln_stdout(&format!(
+                        "  - [{}] {} -> {}",
+                        a.outcome.label(),
                         a.link_path.display(),
                         a.target_path.display()
-                    );
-                    if matches!(
-                        a.outcome,
-                        kith::t3::BridgeActionOutcome::SkippedConflict(_)
-                            | kith::t3::BridgeActionOutcome::FailedPrivilege(_)
-                    ) {
-                        had_problem = true;
-                    }
+                    ));
                 }
                 Ok(if had_problem {
                     ExitCode::from(1)
@@ -396,4 +490,38 @@ fn run(cli: Cli) -> kith::error::Result<ExitCode> {
             }
         },
     }
+}
+
+fn write_json<T: Serialize>(value: &T) {
+    match serde_json::to_string_pretty(value) {
+        Ok(rendered) => writeln_stdout(&rendered),
+        Err(err) => {
+            write_stderr_line(&format!("kith: failed to serialize JSON output: {err}"));
+        }
+    }
+}
+
+/// Write to stdout while gracefully ignoring `BrokenPipe` (e.g. `kith ... | head`),
+/// avoiding panics/aborts under `panic = "abort"` release builds.
+fn write_stdout(text: &str) {
+    let mut out = io::stdout().lock();
+    if let Err(err) = out.write_all(text.as_bytes())
+        && err.kind() != io::ErrorKind::BrokenPipe
+    {
+        write_stderr_line(&format!("kith: stdout write failed: {err}"));
+    }
+}
+
+fn writeln_stdout(text: &str) {
+    let mut out = io::stdout().lock();
+    if let Err(err) = writeln!(out, "{text}")
+        && err.kind() != io::ErrorKind::BrokenPipe
+    {
+        write_stderr_line(&format!("kith: stdout write failed: {err}"));
+    }
+}
+
+fn write_stderr_line(text: &str) {
+    let mut err_out = io::stderr().lock();
+    let _ = writeln!(err_out, "{text}");
 }
