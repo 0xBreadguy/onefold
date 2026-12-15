@@ -38,7 +38,7 @@ Knowing what sits beside `kith` keeps your setup fast, debuggable, and under Ant
 Both `kith` modules and `SKILL.md` packages load on demand, so it helps to draw a clean line:
 
 - **Use a `kith` module (`~/.config/kith/modules/`)** for *how you judge* a domain—taste, tradeoffs, before/after examples, and short `inline:` axioms that you want active across every runtime from one Git repo.
-- **Use a `SKILL.md` package (via a skill manager like `npx skills`)** for *how to execute* a repeatable multi-step workflow or third-party tool playbook (often shipped by a framework, CLI, or team alongside helper scripts).
+- **Use a `SKILL.md` package (via a skill manager like `npx skills`)** for *how to execute* a repeatable multi-step workflow or third-party tool playbook (often shipped by a framework, CLI, or team alongside helper scripts). `kith` never writes to or syncs runtime `skills/` directories (or T3 Antigravity's `config/skills`), so a skill manager snaps in beside `kith` with zero overlap.
 - **Avoid duplicating the same file in both places.** For example, this repo ships [skills/kith/SKILL.md](../skills/kith/SKILL.md) and also embeds it as `modules/kith.md` when you run `kith init --examples`—pick one or the other.
 
 ---

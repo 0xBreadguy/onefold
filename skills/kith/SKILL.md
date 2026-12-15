@@ -20,7 +20,7 @@ Use `kith` when inspecting which global instructions apply to a task, recording 
     ---
     ```
   - Never put literal kith block markers or Git merge-conflict markers in `core.md` or module `when:`/`inline:`.
-  - Keep `kith` for durable personal judgment—don't dump growing session history/facts (use a dedicated memory MCP such as Basic Memory) or hard mechanical command bans (use runtime hooks or shell guards) into `core.md`.
+  - Keep `kith` for durable personal judgment—don't dump growing session history/facts (use a memory MCP such as Basic Memory), repeatable multi-step tool playbooks (install via a skill manager such as `npx skills` / `SKILL.md`), or hard mechanical command bans (use runtime hooks or shell guards) into `core.md` or `modules/`.
 - **Keep host-specific config in `<data_dir>/host.toml`** (`~/.local/share/kith/host.toml` / `%LOCALAPPDATA%\kith\host.toml`):
   - Put machine-only overlays, `runtimes` / `skip_runtimes`, or `[t3]` overrides here—never pollute shared `kith.toml` with host paths.
 - **Never edit compiled outputs directly:** Do not hand-edit inside kith-managed blocks in `~/.claude/CLAUDE.md` / `~/.codex/AGENTS.md` or under `~/.local/share/kith/modules/`, and never write inside `~/.t3/userdata/providers/codex/*/shadow`.
