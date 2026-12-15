@@ -23,7 +23,7 @@
 | **Deterministic guardrails** | Hard command enforcement, output bounding, formatting | Shell guards, pre-tool hooks |
 | **Project repo rules** | Codebase-specific architecture, build/test commands | Repo `AGENTS.md` / `CLAUDE.md` |
 
-Two rules of thumb: **if it grows every week, put it in a memory MCP (not `core.md`); if it must be enforced mechanically, put it in a hook or shell guard (not Markdown prose).** See **[The composable stack](docs/stack.md)** for boundaries and anti-patterns.
+Two rules of thumb: **if it grows every week, put it in a memory MCP (not `core.md`); if it must be enforced mechanically, put it in a hook or shell guard (not Markdown prose).** See **[The composable stack](docs/stack.md)** for boundaries and **[Migrating an existing setup](docs/migrating.md)** for a step-by-step audit rubric and copy-paste agent migration prompt.
 
 ## How it works: two loading tiers, one modular primitive
 
@@ -72,7 +72,7 @@ kith init --examples       # adds editable engineering, writing, visual, and kit
 kith init --import claude  # copies an existing runtime file into core.md (non-destructive)
 ```
 
-> Note: `--import <runtime>` leaves the original file untouched, so that runtime will see the imported rules twice after `kith install --apply` until you trim the unmanaged copy outside `<!-- kith:begin --> ... <!-- kith:end -->`.
+> Note: `--import <runtime>` leaves the original file untouched, so that runtime will see the imported rules twice after `kith install --apply` until you trim the unmanaged copy outside `<!-- kith:begin --> ... <!-- kith:end -->`. Already have sprawling `CLAUDE.md`/`AGENTS.md` files and dozens of skills? See **[Migrating an existing setup](docs/migrating.md)** for what to import into `kith` vs. keep in `npx skills` or a memory MCP.
 
 By default, `kith` targets every enabled runtime whose config directory exists on this machine. To exclude a runtime on one machine—for example, if Grok Build already reads `~/.claude/CLAUDE.md` via its compatibility setting—create `~/.local/share/kith/host.toml` (`%LOCALAPPDATA%\kith\host.toml` on Windows; run `mkdir -p ~/.local/share/kith` first if you haven't installed yet):
 

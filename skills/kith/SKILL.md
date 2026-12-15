@@ -55,3 +55,10 @@ Pass `--json` on any command for structured stdout output (including error envel
 - **Never escalate blindly to `--adopt` or `--force`:** If `install` reports an `ownership_conflict` or `doctor` reports `tampered`, run `kith install --diff` first (which diffs targets, module assets, retirements, and bridges) and confirm with the user before overwriting external edits. Both `install --adopt --apply` and `uninstall --force --apply` save a fresh `.override.bak` snapshot under `<data_dir>/backups/` before replacing or deleting external edits.
 - **Presence gating:** Absent runtimes are marked `skipped` on the host instead of creating unused dotfiles. Disabled runtimes with prior receipts appear as `orphaned` until retired with `kith install --apply`.
 - **Fleet & pull-only sync:** On pull-only hosts, use `kith install --apply --unattended` (refuses `--adopt` and retirements). Compare hosts with `kith doctor --json` via `base_input_sha256`, `kith_version`, and `next_action` (`none` | `install` | `review`).
+
+## Migrating an existing setup
+
+When asked to migrate a user's existing `CLAUDE.md`, `AGENTS.md`, and `skills/` into `kith`:
+
+1. **Audit read-only first** and propose a 4-bucket split before writing anything: lean `core.md` (~1–3 KB universal rules), on-demand `modules/` (domain taste, role profiles, runtime-scoped rules, prose-only personal skills), `npx skills` (upstream-maintained or script/asset skills, passing explicit `-a` runtime flags in non-interactive sync scripts), and external tools (growing history → memory MCP, hard bans → shell hooks, repo commands → repo `AGENTS.md`).
+2. **Cut over safely:** scaffold `core.md` + `modules/`, verify `kith render --explain` (24 KB Antigravity headroom) and `kith install --diff`, apply with `kith install --apply` + `kith t3 link-antigravity --apply` (if needed), verify `kith doctor`, and only then trim duplicated unmanaged lines from the original runtime files.

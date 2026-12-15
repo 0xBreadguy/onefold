@@ -48,3 +48,7 @@ Both `kith` modules and `SKILL.md` packages load on demand, so it helps to draw 
 1. **Stacking an overlapping dotfile/harness manager on top of `kith`:** If you are looking for memory, skill syncing, or command guardrails, reach for a dedicated memory MCP, skill manager, or shell hook rather than a second tool that also rewrites `~/.claude/CLAUDE.md` or `~/.codex/AGENTS.md`.
 2. **Dumping session memory or secrets into `~/.config/kith/`:** Keep `~/.config/kith/` secret-free, portable, and small enough that Antigravity's 24,000-byte limit always has comfortable headroom.
 3. **Putting repo-specific build commands into `core.md`:** Repo architecture, test commands, and invariants belong in that repository's own `AGENTS.md` / `CLAUDE.md`.
+
+---
+
+Ready to sort an existing `CLAUDE.md` / `AGENTS.md` + `skills/` setup into these layers? See **[Migrating an existing setup](migrating.md)** for the 4-bucket audit rubric, safe cutover steps, and a copy-paste agent audit prompt.
