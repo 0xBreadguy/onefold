@@ -25,10 +25,10 @@ jobs:
             archive: tar.gz
             cross_linux_arm64: true
           - target: aarch64-apple-darwin
-            os: macos-14
+            os: macos-latest
             archive: tar.gz
           - target: x86_64-apple-darwin
-            os: macos-14
+            os: macos-latest
             archive: tar.gz
           - target: x86_64-pc-windows-msvc
             os: windows-latest
@@ -44,7 +44,7 @@ jobs:
         run: |
           set -euo pipefail
           TAG="${GITHUB_REF_NAME}"
-          PKG_VER="$(python3 -c 'import tomllib, pathlib; print(tomllib.loads(pathlib.Path("Cargo.toml").read_text())["package"]["version"])')"
+          PKG_VER="$(python3 -c 'import pathlib, re; m = re.search(r"^version\s*=\s*\"([^\"]+)\"", pathlib.Path("Cargo.toml").read_text(), re.M); assert m; print(m.group(1))')"
           if [ "$TAG" != "v$PKG_VER" ]; then
             echo "Tag $TAG does not match Cargo.toml version v$PKG_VER" >&2
             exit 1

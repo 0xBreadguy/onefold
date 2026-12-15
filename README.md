@@ -5,13 +5,59 @@
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Rust](https://img.shields.io/badge/rust-1.88%2B-orange.svg)](Cargo.toml)
 
-One identity, every runtime — a single-binary **portable context compiler** for coding agents.
+**One identity, every runtime** — a single-binary portable context compiler for coding agents.
 
-If you bounce between **Codex, Claude Code, OpenCode, Antigravity, and Grok Build** (standalone or inside [T3 Code](https://github.com/pingdotgg/t3code)), keeping your global instructions in sync turns into copy-paste drift fast. `onefold` lets you maintain your always-loaded principles (`core.md`) and on-demand modules (`modules/`) in one folder, then compiles them into each agent's native instruction file without clobbering what you already wrote.
+If you bounce between **Codex, Claude Code, OpenCode, Antigravity, and Grok Build** (standalone or inside [T3 Code](https://github.com/pingdotgg/t3code)), keeping your global instructions in sync turns into copy-paste drift fast. `onefold` lets you maintain your always-loaded principles (`core.md`) and on-demand taste modules (`modules/`) in one folder, then compiles them into each agent's native global instruction file without clobbering what you already wrote.
+
+## How it works
+
+```text
+~/.config/onefold/  (one secret-free Git repo)
+├── onefold.toml            enabled runtimes, overlays, T3 settings
+├── core.md                 Tier 1: always loaded on every turn (keep lean)
+└── modules/                Tier 2: on-demand, triggered by `when:`
+    ├── engineering.md      single-file module
+    └── visual/             folder module with examples/screenshots
+        ├── module.md
+        └── references/
+               │
+               ▼  onefold install --apply
+┌───────────────────────────────────────────────────────────────────┐
+│ Native global instruction files (spliced inside managed markers)  │
+│  • ~/.codex/AGENTS.md            • ~/.claude/CLAUDE.md            │
+│  • ~/.config/opencode/AGENTS.md  • ~/.gemini/config/AGENTS.md     │
+│  • ~/.grok/GROK.md                                                │
+├───────────────────────────────────────────────────────────────────┤
+│ ~/.local/share/onefold/  (host-local, never synced)               │
+│  • modules/      installed Tier 2 bodies & references/            │
+│  • host.toml     per-machine overrides & skip_runtimes            │
+│  • receipts.json SHA-256 drift & tamper receipts                  │
+│  • backups/      collision-resistant first-touch & override backups│
+└───────────────────────────────────────────────────────────────────┘
+```
+
+### Two loading tiers, one modular primitive
+
+Rather than dumping everything into one giant prompt file, `onefold` splits your context into two tiers:
+
+- **Tier 1 (`core.md`)** is always compiled into every agent's global instruction file. Keep it lean.
+- **Tier 2 (`modules/`)** stays on disk under `~/.local/share/onefold/modules/` and gets indexed inside the compiled block using flat frontmatter at the top of each Markdown file:
+
+```markdown
+---
+when: Designing, building, or reviewing user-facing UI, layouts, or visual polish
+inline: Prefer dense tables for repeated comparison over card grids; lock one visual direction and verify rendered output directly.
+runtimes: [codex, claude, antigravity] # optional; omit for all enabled runtimes
+---
+```
+
+- **`when:`** tells agents when to open the full module (multiple modules can apply to a task).
+- **`inline:`** (optional) puts a crisp 1–2 line rule right into the always-loaded index so your sharpest judgment still lands even if an agent doesn't open the file.
+- **`references/`** (optional) installs alongside `module.md`, supporting Markdown, exemplary code, and binary screenshots hashed as opaque blobs.
 
 ### What `onefold` actually writes
 
-Each runtime instruction file gets a single managed block spliced alongside your existing rules:
+Each runtime instruction file gets a single managed block spliced around whatever hand-written rules you already have:
 
 ```markdown
 <!-- onefold:begin -->
@@ -30,7 +76,7 @@ When a task matches a module below, read the full module file before acting:
 <!-- onefold:end -->
 ```
 
-Running `onefold install` never writes until you pass `--apply`, so you can see what'll change first:
+And `onefold install` always previews first (`--apply` is opt-in):
 
 ```text
 onefold install (preview — pass --apply to write)
@@ -42,127 +88,15 @@ onefold install (preview — pass --apply to write)
     - grok: excluded in host.toml
 ```
 
-**Why not just symlink one `AGENTS.md` everywhere?**
-- **Per-runtime scoping & real byte caps:** You can scope modules with `runtimes: [codex, claude]`, and `onefold` checks Antigravity's 24,000-byte limit before anything gets silently truncated.
-- **Two-tier loading with inline axioms:** Keep `core.md` lean while putting crisp 1-line `inline:` rules in the compiled index and keeping full module bodies + `references/` on disk for agents to open when a task calls for them.
-- **No clobbering, real drift checks:** Everything outside `<!-- onefold:begin -->` / `<!-- onefold:end -->` stays untouched. `onefold` takes backups before first edit or override, and SHA-256 receipts tell you whether a file is simply `outdated` (you edited your source) or `tampered` (something edited the managed block directly).
+## Why not just symlink one `AGENTS.md` everywhere?
 
-## Quick start
-
-### Install
-
-**Prebuilt binaries (recommended — no Rust toolchain needed):**
-
-```sh
-# macOS (arm64/x64) & Linux (x64/arm64) — verifies SHA-256 checksum
-curl -fsSL https://raw.githubusercontent.com/0xBreadguy/onefold/v0.2.1/scripts/install.sh | sh
-```
-
-```powershell
-# Windows (x64) — verifies SHA-256 checksum
-irm https://raw.githubusercontent.com/0xBreadguy/onefold/v0.2.1/scripts/install.ps1 | iex
-```
-
-Release archives, `SHA256SUMS.txt`, and bundled third-party licenses are also on [GitHub Releases](https://github.com/0xBreadguy/onefold/releases).
-
-**From source (Rust 1.88+ via `rustup` — distro packages like `apt` or `dnf` are often older than 1.88):**
-
-```sh
-cargo install --locked --git https://github.com/0xBreadguy/onefold --tag v0.2.1
-# or from a local checkout:
-cargo install --locked --path .
-```
-
-### Initialize, inspect, and apply
-
-Start by initializing `~/.config/onefold/`. This scans your existing runtime files without touching them:
-
-```sh
-onefold init                  # neutral core.md + empty modules/
-onefold init --examples       # adds editable engineering, writing, visual, and onefold operator examples
-onefold init --import claude  # copies an existing runtime file into core.md (leaves the original intact)
-```
-
-> **Note on `--import`:** It copies your existing file without editing it. After `onefold install --apply`, that runtime will see the imported rules twice until you trim the unmanaged copy outside `<!-- onefold:begin --> ... <!-- onefold:end -->`. If you already have sprawling `CLAUDE.md`/`AGENTS.md` files and dozens of skills, check out **[Migrating an existing setup](docs/migrating.md)** for a practical split between `onefold`, `npx skills`, and a memory MCP.
-
-By default, `onefold` only targets runtimes whose config directory actually exists on this machine (or that are enabled in T3 Code). If you want to skip a runtime on one host—say Grok Build already reads `~/.claude/CLAUDE.md` through its compatibility toggle—put a `host.toml` in `~/.local/share/onefold/host.toml` (`%LOCALAPPDATA%\onefold\host.toml` on Windows; create the folder first if you haven't installed yet):
-
-```toml
-skip_runtimes = ["grok"]
-```
-
-Before installing, you can inspect what every agent always loads, test which modules match a task, and see how much room you have left under Antigravity's 24,000-byte cap:
-
-```sh
-onefold render --explain
-onefold why --runtime claude "restyle the settings UI layout"
-onefold why --runtime codex "refactor database module"
-```
-
-(`when:` is natural-language guidance for your agents; `onefold why` uses deterministic keyword and stem matching to preview which modules line up with a task.)
-
-Next, preview the install, inspect line-by-line diffs if you want, and apply when it looks right:
-
-```sh
-onefold install               # dry-run preview (shows preserved user lines & byte counts)
-onefold install --diff        # read-only diff across blocks, modules, retirements, and bridges
-onefold install --apply       # atomic writes + backups + incremental receipts
-```
-
-If you use Antigravity inside T3 Code, T3 isolates each provider profile under `~/.t3/userdata/providers/antigravity/`. You can opt in to symlinking those profiles back to `~/.gemini/config/AGENTS.md` (fail-closed — it'll never overwrite a regular file):
-
-```sh
-onefold t3 link-antigravity          # preview
-onefold t3 link-antigravity --apply  # create missing symlinks
-```
-
-Check live receipts, 24 KB caps, and T3 links anytime:
-
-```sh
-onefold doctor
-```
-
-If you ever want out, `uninstall` strips `onefold`-managed blocks, owned module assets, and `onefold`-created Antigravity links while leaving your own rules, `~/.config/onefold/`, and backups untouched:
-
-```sh
-onefold uninstall             # preview
-onefold uninstall --apply     # strip managed blocks, owned assets, and owned links
-# remove the binary (depending on how you installed it):
-rm -f ~/.local/bin/onefold    # or: cargo uninstall onefold
-```
-
-## How it works: two loading tiers, one modular layout
-
-```text
-~/.config/onefold/
-├── onefold.toml         # enabled runtimes, flat overlays, T3 settings
-├── core.md              # Tier 1: always loaded on every turn (keep it lean)
-└── modules/             # Tier 2: on-demand, triggered by `when:`
-    ├── engineering.md   # single-file module
-    ├── writing.md
-    └── visual/          # folder module with references/examples
-        ├── module.md
-        └── references/
-            └── examples.md
-```
-
-Each module uses simple flat frontmatter at the top of its Markdown file:
-
-```markdown
----
-when: Designing, building, or reviewing user-facing UI, layouts, or visual polish
-inline: Prefer dense tables for repeated comparison over card grids; lock one visual direction and verify rendered output directly.
-runtimes: [codex, claude, antigravity] # optional; omit for all enabled runtimes
----
-```
-
-- **`when:`** tells agents when to open the full module (multiple modules can apply to one task).
-- **`inline:`** (optional) puts a 1–2 line rule directly into the always-loaded index, so your sharpest judgment still lands even if an agent doesn't open the file.
-- **`references/`** (optional) installs alongside `module.md` under `~/.local/share/onefold/modules/<id>/references/`. It handles Markdown, code snippets, and binary screenshots (hashed as opaque blobs).
+- **Per-runtime scoping & real byte caps:** Scope modules to specific agents with `runtimes: [codex, claude]`, and enforce Antigravity's 24,000-byte limit before anything gets silently truncated.
+- **Two-tier loading with inline axioms:** Keep your always-loaded footprint small while shipping 1-line `inline:` axioms in the index and full bodies + `references/` on disk.
+- **Safe coexistence & drift checks:** Existing text, line endings, and Unix permissions outside `<!-- onefold:begin -->` / `<!-- onefold:end -->` stay untouched. `onefold` backs up files before first edit or override, and incremental SHA-256 receipts separate `outdated` source changes from `tampered` direct edits.
 
 ## Where `onefold` fits in a composable stack
 
-`onefold` is intentionally just one piece of the stack. It only handles your portable personal judgment (`#![forbid(unsafe_code)]`, zero credentials, zero edits to runtime auth or MCP configs) and stays out of every neighboring layer's lane:
+`onefold` is intentionally just one piece of the stack. It's pure safe Rust (`#![forbid(unsafe_code)]`), touches zero credentials or runtime auth/MCP configs, and stays out of every neighboring layer's lane:
 
 | Layer | Owns | Example shape |
 |---|---|---|
@@ -174,35 +108,46 @@ runtimes: [codex, claude, antigravity] # optional; omit for all enabled runtimes
 | **Deterministic guardrails** | Hard command enforcement, output bounding, formatting | Shell guards, pre-tool hooks |
 | **Project repo rules** | Codebase-specific architecture, build/test commands | Repo `AGENTS.md` / `CLAUDE.md` |
 
-Two quick rules of thumb: **if it grows every week, put it in a memory MCP (not `core.md`); if it must be enforced mechanically, put it in a hook or shell guard (not Markdown prose).** See **[The composable stack](docs/stack.md)** for full boundaries and **[Migrating an existing setup](docs/migrating.md)** for an audit rubric and copy-paste migration prompt.
+Two quick rules of thumb: **if it grows every week, put it in a memory MCP (not `core.md`); if it must be enforced mechanically, put it in a hook or shell guard (not Markdown prose).**
 
-## Multi-machine setup
+## Built for real multi-machine setups
 
-Keep `~/.config/onefold/` (`%APPDATA%\onefold` on Windows) in a secret-free Git repo, and keep `~/.local/share/onefold/` (`%LOCALAPPDATA%\onefold`) strictly local to each machine:
+- **Portable config vs. host-local state:** Sync `~/.config/onefold/` (`%APPDATA%\onefold`) with Git across Linux, macOS, and Windows. Keep `~/.local/share/onefold/` (`%LOCALAPPDATA%\onefold`) local to each machine for `host.toml`, `receipts.json`, installed modules, and backups.
+- **Presence-gated by default:** `onefold` only writes to runtimes actually present on the machine (or enabled in T3 Code), skipping the rest instead of spraying unused dotfiles.
+- **Flat, content-only overlays:** Layer work or machine-specific modules via `host.toml`, `onefold.toml`, or `--overlay <dir>` without nested manifests or fragile file merges.
+- **First-class read-only T3 Code awareness:** Never writes into Codex shadow homes, flags `~/.codex/AGENTS.override.md` shadowing, warns on custom `homePath` configs, and offers an opt-in, receipt-tracked bridge for T3 Antigravity profiles.
 
-- **Presence-gated by default:** `onefold` skips runtimes that aren't installed on a given host instead of spraying empty dotfiles everywhere.
-- **Machine-local overrides (`host.toml`):** Put host-specific overlays (like `~/work-onefold`), `runtimes` / `skip_runtimes`, or `[t3]` settings in `~/.local/share/onefold/host.toml` (`%LOCALAPPDATA%\onefold\host.toml`) so your shared `onefold.toml` stays identical across machines.
-- **Sync & fleet checks:** Pull with `git -C ~/.config/onefold pull --ff-only && onefold install --apply && onefold doctor`. For headless boxes, `onefold install --apply --unattended` fails closed if a pull would require `--adopt` or retire a target. Across a fleet, `onefold doctor --json` gives you cross-OS `base_input_sha256` and `layers` digests.
+## Get started
 
-See the **[Multi-machine guide](docs/multi-machine.md)** for bootstrap steps, OS scheduler templates (`systemd`, `launchd`, Windows Task Scheduler), live-session caveats, and SSH/T3 fleet auditing.
+**Install a prebuilt binary (no Rust toolchain needed):**
 
-## Overlays & safety guarantees
+```sh
+# macOS (arm64/x64) & Linux (x64/arm64) — verifies SHA-256 checksum
+curl -fsSL https://raw.githubusercontent.com/0xBreadguy/onefold/v0.2.1/scripts/install.sh | sh
+```
 
-- **Flat, content-only overlays:** Layer work or machine-specific modules via `host.toml`, `onefold.toml` (`overlays = [...]` / `[[overlays]]` with `allow_override = true`), or `--overlay <dir>`. Overlays can't carry nested manifests (`onefold.toml` / `host.toml`) or change install paths, and overriding a module replaces it whole by ID rather than doing fragile file merges.
-- **Marked-block preservation:** Text and line endings outside `<!-- onefold:begin -->` / `<!-- onefold:end -->` stay untouched, existing Unix file permissions are preserved, and collision-resistant first-touch and override backups go to `~/.local/share/onefold/backups/`.
-- **Incremental dual-hash receipts:** `~/.local/share/onefold/receipts.json` records local paths, backup/bridge metadata, and SHA-256 digests (`input_sha256` and per-target `block_sha256`, never source contents or secrets). Saving after each write prevents partial-apply drift and separates `outdated` config edits from `tampered` edits inside a managed block.
-- **Read-only T3 safety:** Never writes into `~/.t3/userdata/providers/codex/*/shadow` (replacing a shadow symlink with a regular file breaks Codex startup), flags `~/.codex/AGENTS.override.md` shadowing, and warns when a T3 provider uses a custom `homePath`.
+```powershell
+# Windows (x64) — verifies SHA-256 checksum
+irm https://raw.githubusercontent.com/0xBreadguy/onefold/v0.2.1/scripts/install.ps1 | iex
+```
 
-## Scripting & agent ergonomics
+*(Or build from source with Rust 1.88+: `cargo install --locked --git https://github.com/0xBreadguy/onefold --tag v0.2.1`. Archives and `SHA256SUMS.txt` are on [GitHub Releases](https://github.com/0xBreadguy/onefold/releases).)*
 
-- **Consistent `--json` output:** Every subcommand (`init`, `render`, `why`, `install`, `install --diff`, `uninstall`, `doctor`, `t3 link-antigravity`) supports `--json` and prints a single flat JSON object to stdout, including structured errors (`error.kind`, `error.message`, optional `error.path`, and `error.hint`).
-- **Predictable exit codes:** `onefold doctor` exits `0` (ok), `1` (drift/findings), or `2` (evaluation error or CLI usage). Every other command exits `0` (ok/preview), `1` (error, conflict, or bridge failure), or `2` (CLI usage).
-- **Operator skill vs. example module:** The repo ships [skills/onefold/SKILL.md](skills/onefold/SKILL.md), and `onefold init --examples` includes the same guide as an editable `modules/onefold.md`. Pick one rather than loading both, and edit the example modules so their `inline:` rules actually reflect how you work.
+**Initialize, preview, apply, and verify:**
 
-## Platform notes
+```sh
+onefold init --examples     # creates ~/.config/onefold/ with editable starter modules
+onefold install             # dry-run preview (writes nothing)
+onefold install --apply     # atomic writes + backups + incremental receipts
+onefold doctor              # verifies receipts, 24 KB cap, and T3 links
+```
 
-- **Linux, macOS, and Windows:** Pure safe Rust (`#![forbid(unsafe_code)]`), cross-platform advisory locks (`fd-lock`), atomic writes with Windows sharing-violation retries, portable case-collision and reserved-name checks, and LF-normalized text hashing.
-- **Windows symlinks:** Creating file symlinks with `onefold t3 link-antigravity` requires Windows Developer Mode or elevated privileges; `onefold` reports that clearly instead of failing silently.
+## Documentation
+
+- **[Getting started & CLI guide](docs/getting-started.md)** — `--import`, `host.toml` (`skip_runtimes`), `render --explain`, `why`, `install --diff`, T3 Antigravity bridging, `--json` & exit codes, and `uninstall`.
+- **[The composable stack](docs/stack.md)** — boundaries between `onefold`, T3 Code, `npx skills`, memory MCPs, gateways, and shell guards.
+- **[Migrating an existing setup](docs/migrating.md)** — step-by-step audit rubric and copy-paste agent prompt for consolidating existing `CLAUDE.md`/`AGENTS.md` files.
+- **[Multi-machine guide](docs/multi-machine.md)** — Git sync across Linux, macOS, Windows, and headless boxes, `host.toml`, OS scheduler templates, and fleet checks.
 
 ## License
 
