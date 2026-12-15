@@ -1,0 +1,107 @@
+<svg width="1200" height="460" viewBox="0 0 1200 460" fill="none" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Two-tier architecture diagram showing always-loaded core.md and module index flowing into the managed block via a solid vermilion line, on-demand module bodies and references staying on disk at zero upfront cost via a dashed line, and a to-scale 24,000 byte Antigravity budget ruler">
+  <style>
+    .mono {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-variant-ligatures: none;
+      font-feature-settings: "liga" 0, "calt" 0;
+    }
+  </style>
+
+  <!-- Top row: Path A — ALWAYS LOADED (Solid vermilion) -->
+  <text x="24" y="26" fill="#B3391F" class="mono" font-size="12" font-weight="700" letter-spacing="1.1">TIER 1 · ALWAYS LOADED (SOLID LINE = COMPILED INTO EVERY AGENT)</text>
+
+  <g transform="translate(24, 40)">
+    <!-- core.md -->
+    <rect x="0" y="0" width="300" height="96" rx="10" fill="#FFFFFF" stroke="rgba(209,74,46,0.55)" stroke-width="1.5"/>
+    <rect x="12" y="14" width="4" height="68" rx="2" fill="#D14A2E"/>
+    <text x="26" y="29" fill="#141518" class="mono" font-size="14" font-weight="700">core.md</text>
+    <text x="26" y="53" fill="#525660" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13">Your universal rules &amp; defaults.</text>
+    <text x="26" y="75" fill="#7A7E8A" class="mono" font-size="11">e.g. "Verify before claiming done."</text>
+
+    <!-- + connector -->
+    <line x1="300" y1="48" x2="348" y2="48" stroke="#D14A2E" stroke-width="2.2"/>
+    <circle cx="324" cy="48" r="11" fill="#F9F9F7" stroke="#D14A2E" stroke-width="1.5"/>
+    <text x="324" y="53" text-anchor="middle" fill="#D14A2E" class="mono" font-size="14" font-weight="700">+</text>
+
+    <!-- module index -->
+    <rect x="348" y="0" width="352" height="96" rx="10" fill="#FFFFFF" stroke="rgba(209,74,46,0.55)" stroke-width="1.5"/>
+    <rect x="360" y="14" width="4" height="68" rx="2" fill="#D14A2E"/>
+    <text x="374" y="29" fill="#141518" class="mono" font-size="14" font-weight="700">module index (when: + inline:)</text>
+    <text x="374" y="53" fill="#525660" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13">1-line rules + read pointers per module.</text>
+    <text x="374" y="75" fill="#7A7E8A" class="mono" font-size="11">e.g. "Prefer dense tables over card grids."</text>
+
+    <!-- arrow into Compiled block -->
+    <path d="M700 48H758M750 41L758 48L750 55" stroke="#D14A2E" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+
+    <!-- Compiled block box -->
+    <rect x="764" y="0" width="388" height="96" rx="10" fill="rgba(209,74,46,0.09)" stroke="#D14A2E" stroke-width="1.8"/>
+    <text x="784" y="29" fill="#B3391F" class="mono" font-size="13" font-weight="700">&lt;!-- onefold:begin ... end --&gt;</text>
+    <text x="784" y="53" fill="#141518" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13.5" font-weight="600">Spliced into each agent's native file</text>
+    <text x="784" y="75" fill="#525660" class="mono" font-size="11.5">Starter footprint: 2,242 B (9.3% of 24 KB cap)</text>
+  </g>
+
+  <!-- Middle row: Path B — ON DEMAND (Dashed slate) -->
+  <text x="24" y="176" fill="#7A7E8A" class="mono" font-size="12" font-weight="700" letter-spacing="1.1">TIER 2 · OPENED ON DEMAND (DASHED LINE = 0 BYTES UPFRONT UNTIL AN AGENT READS IT)</text>
+
+  <g transform="translate(24, 190)">
+    <!-- modules/*.md -->
+    <rect x="0" y="0" width="300" height="92" rx="10" fill="#FFFFFF" stroke="#DDDAD2" stroke-width="1.5"/>
+    <text x="18" y="28" fill="#141518" class="mono" font-size="14" font-weight="700">modules/*.md</text>
+    <text x="18" y="52" fill="#525660" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13">Full checklists &amp; domain playbooks.</text>
+    <text x="18" y="73" fill="#7A7E8A" class="mono" font-size="11.5">engineering · visual · writing</text>
+
+    <!-- + connector -->
+    <line x1="300" y1="46" x2="348" y2="46" stroke="#8E929E" stroke-width="2" stroke-dasharray="5 4"/>
+    <circle cx="324" cy="46" r="11" fill="#F9F9F7" stroke="#C4C0B5" stroke-width="1.5"/>
+    <text x="324" y="51" text-anchor="middle" fill="#525660" class="mono" font-size="14" font-weight="700">+</text>
+
+    <!-- references/ -->
+    <rect x="348" y="0" width="352" height="92" rx="10" fill="#FFFFFF" stroke="#DDDAD2" stroke-width="1.5"/>
+    <text x="366" y="28" fill="#141518" class="mono" font-size="14" font-weight="700">references/</text>
+    <text x="366" y="52" fill="#525660" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13">Exemplary code, layout guides, screenshots.</text>
+    <text x="366" y="73" fill="#7A7E8A" class="mono" font-size="11.5">Text &amp; binary blobs verified by SHA-256</text>
+
+    <!-- dashed arrow -->
+    <path d="M700 46H758" stroke="#8E929E" stroke-width="2" stroke-dasharray="6 5" stroke-linecap="round"/>
+    <path d="M750 39L758 46L750 53" stroke="#8E929E" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+
+    <!-- Local store -->
+    <rect x="764" y="0" width="388" height="92" rx="10" fill="#F9F9F7" stroke="#C4C0B5" stroke-width="1.5" stroke-dasharray="6 4"/>
+    <text x="784" y="28" fill="#141518" class="mono" font-size="13.5" font-weight="700">~/.local/share/onefold/modules/</text>
+    <text x="784" y="52" fill="#525660" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13">Stays on disk until an agent opens *read:*</text>
+    <text x="784" y="73" fill="#7A7E8A" class="mono" font-size="12">Upfront prompt cost: 0 B</text>
+  </g>
+
+  <!-- Vertical dashed pointer from Compiled block down to Local store -->
+  <path d="M982 136 V188" stroke="#8E929E" stroke-width="1.8" stroke-dasharray="4 4"/>
+  <rect x="920" y="151" width="124" height="20" rx="4" fill="#F9F9F7" stroke="#DDDAD2" stroke-width="1"/>
+  <text x="982" y="165" text-anchor="middle" fill="#7A7E8A" class="mono" font-size="10.5">*read:* pointer</text>
+
+  <!-- Bottom section: To-scale 24,000 B Antigravity Budget Ruler -->
+  <g transform="translate(24, 308)">
+    <rect x="0" y="0" width="1152" height="136" rx="10" fill="#F9F9F7" stroke="#DDDAD2" stroke-width="1.5"/>
+    <text x="20" y="27" fill="#141518" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="14" font-weight="700">To-scale context budget — Antigravity's 24,000-byte cap</text>
+    <text x="1132" y="27" text-anchor="end" fill="#7A7E8A" class="mono" font-size="12">0 B ───────────────────────────── 24,000 B</text>
+
+    <!-- Ruler bar (x=20..1132 => width 1112px) -->
+    <!-- User rules (~1,200 B = 56px), onefold block (2,242 B = 104px), headroom (20,558 B = 952px) -->
+    <rect x="20" y="44" width="1112" height="34" rx="6" fill="#ECEAE4" stroke="#C4C0B5" stroke-width="1.2"/>
+    <rect x="21" y="45" width="55" height="32" rx="5" fill="#B8B5AC"/>
+    <rect x="78" y="45" width="104" height="32" rx="4" fill="#D14A2E"/>
+    <text x="130" y="65" text-anchor="middle" fill="#FFFFFF" class="mono" font-size="11" font-weight="700">2,242 B</text>
+    <text x="656" y="65" text-anchor="middle" fill="#7A7E8A" class="mono" font-size="12.5" font-weight="600">20,558 B open headroom (85.7% free)</text>
+
+    <!-- Ruler legend & safety callout -->
+    <rect x="20" y="96" width="10" height="10" rx="2" fill="#B8B5AC"/>
+    <text x="36" y="105" fill="#525660" class="mono" font-size="11.5">Your rules (~1.2 KB)</text>
+
+    <rect x="216" y="96" width="10" height="10" rx="2" fill="#D14A2E"/>
+    <text x="232" y="105" fill="#525660" class="mono" font-size="11.5">onefold block (2.2 KB)</text>
+
+    <rect x="434" y="96" width="10" height="10" rx="2" fill="#ECEAE4" stroke="#C4C0B5" stroke-width="1"/>
+    <text x="450" y="105" fill="#525660" class="mono" font-size="11.5">Headroom before truncation</text>
+
+    <text x="1132" y="105" text-anchor="end" fill="#7A7E8A" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12">onefold checks total projected size before writing — fails closed over 24 KB.</text>
+    <text x="20" y="124" fill="#7A7E8A" class="mono" font-size="11">Tier 2 module bodies &amp; references/ sit off this bar at 0 B until opened.</text>
+  </g>
+</svg>

@@ -1,0 +1,188 @@
+<svg width="1200" height="430" viewBox="0 0 1200 430" fill="none" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Before and after comparison of CLAUDE.md showing existing user lines staying completely stationary while onefold splices, updates, and cleanly removes its vermilion managed block">
+  <style>
+    .mono {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-variant-ligatures: none;
+      font-feature-settings: "liga" 0, "calt" 0;
+    }
+    .managed-box {
+      animation: block-cycle 12s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+      transform-box: fill-box;
+      transform-origin: top center;
+    }
+    .rule-v1 {
+      animation: rule-v1-cycle 12s ease-in-out infinite;
+    }
+    .rule-v2 {
+      animation: rule-v2-cycle 12s ease-in-out infinite;
+    }
+    .pulse-bar {
+      animation: bar-pulse 12s ease-in-out infinite;
+    }
+    .phase-1 { animation: p1 12s linear infinite; }
+    .phase-2 { animation: p2 12s linear infinite; }
+    .phase-3 { animation: p3 12s linear infinite; }
+    .phase-4 { animation: p4 12s linear infinite; }
+
+    @keyframes block-cycle {
+      0%, 64%   { opacity: 1; transform: translateY(0px); }
+      70%, 90%  { opacity: 0; transform: translateY(10px); }
+      96%, 100% { opacity: 1; transform: translateY(0px); }
+    }
+    @keyframes rule-v1-cycle {
+      0%, 31%   { opacity: 1; }
+      36%, 91%  { opacity: 0; }
+      93%, 100% { opacity: 1; }
+    }
+    @keyframes rule-v2-cycle {
+      0%, 33%   { opacity: 0; }
+      38%, 68%  { opacity: 1; }
+      72%, 100% { opacity: 0; }
+    }
+    @keyframes bar-pulse {
+      0%, 33%, 44%, 100% { opacity: 1; }
+      38%                { opacity: 0.45; }
+    }
+    @keyframes p1 {
+      0%, 84%   { opacity: 0; }
+      86%, 94%  { opacity: 1; }
+      96%, 100% { opacity: 0; }
+    }
+    @keyframes p2 {
+      0%, 32%   { opacity: 1; }
+      34%, 94%  { opacity: 0; }
+      96%, 100% { opacity: 1; }
+    }
+    @keyframes p3 {
+      0%, 32%   { opacity: 0; }
+      34%, 66%  { opacity: 1; }
+      68%, 100% { opacity: 0; }
+    }
+    @keyframes p4 {
+      0%, 66%   { opacity: 0; }
+      68%, 84%  { opacity: 1; }
+      86%, 100% { opacity: 0; }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      .managed-box, .rule-v1, .rule-v2, .pulse-bar,
+      .phase-1, .phase-2, .phase-3, .phase-4 {
+        animation: none !important;
+      }
+      .managed-box { opacity: 1; transform: none; }
+      .rule-v1 { opacity: 1; }
+      .rule-v2 { opacity: 0; }
+      .phase-1, .phase-3, .phase-4 { opacity: 0; }
+      .phase-2 { opacity: 1; }
+    }
+  </style>
+
+  <!-- Section headers -->
+  <text x="24" y="26" fill="#6D717E" class="mono" font-size="12" font-weight="700" letter-spacing="1.1">BEFORE · YOUR EXISTING FILE</text>
+  <text x="640" y="26" fill="#6D717E" class="mono" font-size="12" font-weight="700" letter-spacing="1.1">WITH ONEFOLD · MARKED BLOCK ONLY</text>
+
+  <!-- Animated phase badge (static fallback shows Phase 2) -->
+  <g transform="translate(936, 8)">
+    <g class="phase-1" opacity="0">
+      <rect x="0" y="0" width="240" height="24" rx="5" fill="#0D0E11" stroke="#383C4A" stroke-width="1"/>
+      <text x="120" y="16" text-anchor="middle" fill="#A4A7B2" class="mono" font-size="11" font-weight="600">01 · original file untouched</text>
+    </g>
+    <g class="phase-2" opacity="1">
+      <rect x="0" y="0" width="240" height="24" rx="5" fill="#E85D3F"/>
+      <text x="120" y="16" text-anchor="middle" fill="#0D0E11" class="mono" font-size="11" font-weight="700">02 · onefold install --apply</text>
+    </g>
+    <g class="phase-3" opacity="0">
+      <rect x="0" y="0" width="240" height="24" rx="5" fill="#E85D3F"/>
+      <text x="120" y="16" text-anchor="middle" fill="#0D0E11" class="mono" font-size="11" font-weight="700">03 · core.md updated in place</text>
+    </g>
+    <g class="phase-4" opacity="0">
+      <rect x="0" y="0" width="240" height="24" rx="5" fill="#0D0E11" stroke="#383C4A" stroke-width="1"/>
+      <text x="120" y="16" text-anchor="middle" fill="#A4A7B2" class="mono" font-size="11" font-weight="600">04 · onefold uninstall --apply</text>
+    </g>
+  </g>
+
+  <!-- LEFT PANEL: Before -->
+  <g transform="translate(24, 42)">
+    <rect x="0" y="0" width="536" height="324" rx="10" fill="#14161B" stroke="#262933" stroke-width="1.5"/>
+    <rect x="0" y="0" width="536" height="36" rx="10" fill="#0D0E11"/>
+    <rect x="0" y="26" width="536" height="10" fill="#0D0E11"/>
+    <line x1="0" y1="36" x2="536" y2="36" stroke="#262933" stroke-width="1"/>
+    <text x="18" y="23" fill="#F4F4F1" class="mono" font-size="13.5" font-weight="700">~/.claude/CLAUDE.md</text>
+    <text x="518" y="23" text-anchor="end" fill="#6D717E" class="mono" font-size="11.5">4 user lines</text>
+
+    <!-- Stationary user lines -->
+    <rect x="18" y="54" width="3.5" height="96" rx="1.75" fill="#4A4E5C"/>
+    <text x="34" y="68" fill="#F4F4F1" class="mono" font-size="13.5" font-weight="700"># My Claude rules</text>
+    <text x="34" y="96" fill="#A4A7B2" class="mono" font-size="13">Prefer pnpm over npm.</text>
+    <text x="34" y="120" fill="#A4A7B2" class="mono" font-size="13">Ask before changing dependencies.</text>
+    <text x="34" y="144" fill="#A4A7B2" class="mono" font-size="13">Keep pull requests small and focused.</text>
+
+    <line x1="18" y1="280" x2="518" y2="280" stroke="#262933" stroke-width="1"/>
+    <text x="18" y="305" fill="#6D717E" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.5">What you spent months tuning stays right where it is.</text>
+  </g>
+
+  <!-- Center arrow + mini mark -->
+  <g transform="translate(576, 178)">
+    <path d="M6 0H20V5.25H11.25V14H6Z" fill="#F4F4F1"/>
+    <path d="M27 21H13V15.75H21.75V7H27Z" fill="#F4F4F1"/>
+    <rect x="13" y="7" width="7" height="7" fill="#E85D3F"/>
+    <path d="M2 34H42M35 28L42 34L35 40" stroke="#E85D3F" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
+
+  <!-- RIGHT PANEL: After (Animated) -->
+  <g transform="translate(640, 42)">
+    <rect x="0" y="0" width="536" height="324" rx="10" fill="#14161B" stroke="#383C4A" stroke-width="1.5"/>
+    <rect x="0" y="0" width="536" height="36" rx="10" fill="#0D0E11"/>
+    <rect x="0" y="26" width="536" height="10" fill="#0D0E11"/>
+    <line x1="0" y1="36" x2="536" y2="36" stroke="#262933" stroke-width="1"/>
+    <text x="18" y="23" fill="#F4F4F1" class="mono" font-size="13.5" font-weight="700">~/.claude/CLAUDE.md</text>
+    <text x="518" y="23" text-anchor="end" fill="#6D717E" class="mono" font-size="11.5">0 user lines modified</text>
+
+    <!-- EXACT SAME 4 stationary user lines — NEVER MOVE -->
+    <rect x="18" y="54" width="3.5" height="96" rx="1.75" fill="#4A4E5C"/>
+    <text x="34" y="68" fill="#F4F4F1" class="mono" font-size="13.5" font-weight="700"># My Claude rules</text>
+    <text x="34" y="96" fill="#A4A7B2" class="mono" font-size="13">Prefer pnpm over npm.</text>
+    <text x="34" y="120" fill="#A4A7B2" class="mono" font-size="13">Ask before changing dependencies.</text>
+    <text x="34" y="144" fill="#A4A7B2" class="mono" font-size="13">Keep pull requests small and focused.</text>
+    <rect x="404" y="52" width="114" height="22" rx="4" fill="#0D0E11" stroke="#262933" stroke-width="1"/>
+    <text x="461" y="67" text-anchor="middle" fill="#6D717E" class="mono" font-size="10.5">LOCKED · YOURS</text>
+
+    <!-- Managed vermilion block (outer g holds position; inner g animates cleanly in browsers) -->
+    <g transform="translate(18, 168)">
+      <g class="managed-box" opacity="1">
+        <rect x="0" y="0" width="500" height="138" rx="8" fill="rgba(232,93,63,0.13)" stroke="rgba(232,93,63,0.60)" stroke-width="1.4"/>
+        <rect class="pulse-bar" x="8" y="12" width="4" height="114" rx="2" fill="#E85D3F"/>
+
+        <text x="24" y="25" fill="#F28B73" class="mono" font-size="12" font-weight="700">&lt;!-- onefold:begin --&gt;</text>
+
+        <g class="rule-v1" opacity="1">
+          <text x="24" y="49" fill="#F4F4F1" class="mono" font-size="12" font-weight="600">- Lead with the outcome and verification status.</text>
+          <text x="24" y="70" fill="#A4A7B2" class="mono" font-size="11.5">- Verify changes against real exit codes.</text>
+        </g>
+        <g class="rule-v2" opacity="0">
+          <text x="24" y="49" fill="#F4F4F1" class="mono" font-size="12" font-weight="600">- Lead with the outcome; verify before done.</text>
+          <text x="24" y="70" fill="#F28B73" class="mono" font-size="11.5" font-weight="600">+ Prefer dense tables over card grids in UI.</text>
+        </g>
+
+        <text x="24" y="95" fill="#A4A7B2" class="mono" font-size="11.5">- engineering — when: Refactoring or reviewing code</text>
+        <text x="36" y="112" fill="#6D717E" class="mono" font-size="11">read: ~/.local/share/onefold/modules/engineering.md</text>
+        <text x="24" y="130" fill="#F28B73" class="mono" font-size="12" font-weight="700">&lt;!-- onefold:end --&gt;</text>
+      </g>
+    </g>
+  </g>
+
+  <!-- Bottom trust metrics strip -->
+  <g transform="translate(24, 382)">
+    <rect x="0" y="0" width="374" height="36" rx="7" fill="#0D0E11" stroke="#262933" stroke-width="1"/>
+    <circle cx="20" cy="18" r="4" fill="#4A4E5C"/>
+    <text x="34" y="22" fill="#F4F4F1" class="mono" font-size="12.5" font-weight="600">existing user lines preserved</text>
+
+    <rect x="389" y="0" width="374" height="36" rx="7" fill="#0D0E11" stroke="#262933" stroke-width="1"/>
+    <circle cx="409" cy="18" r="4" fill="#E85D3F"/>
+    <text x="423" y="22" fill="#F4F4F1" class="mono" font-size="12.5" font-weight="600">0 lines modified or deleted</text>
+
+    <rect x="778" y="0" width="374" height="36" rx="7" fill="#0D0E11" stroke="#262933" stroke-width="1"/>
+    <circle cx="798" cy="18" r="4" fill="#4A4E5C"/>
+    <text x="812" y="22" fill="#F4F4F1" class="mono" font-size="12.5" font-weight="600">backup saved before first edit</text>
+  </g>
+</svg>
