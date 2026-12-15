@@ -1,0 +1,6 @@
+<svg width="240" height="64" viewBox="0 0 240 64" fill="none" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="onefold">
+  <path d="M8 8H40V20H20V40H8Z" fill="#141518"/>
+  <path d="M56 56H24V44H44V24H56Z" fill="#141518"/>
+  <rect x="24" y="24" width="16" height="16" fill="#D14A2E"/>
+  <text x="72" y="45" fill="#141518" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="38" font-weight="700" letter-spacing="-1.5">onefold</text>
+</svg>

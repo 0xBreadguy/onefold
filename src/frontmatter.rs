@@ -3,7 +3,7 @@ use std::path::Path;
 use std::str::FromStr;
 
 use crate::config::{RuntimeKind, suggest_runtime_typo};
-use crate::error::{KithError, Result};
+use crate::error::{OnefoldError, Result};
 use crate::render::normalize_newlines;
 
 const MAX_INLINE_CHARS: usize = 320;
@@ -37,7 +37,7 @@ pub fn parse_module_markdown(raw: &str, path: &Path) -> Result<ParsedModule> {
     let lines: Vec<&str> = normalized.split('\n').collect();
 
     if !looks_like_frontmatter(&lines) {
-        return Err(KithError::Config(format!(
+        return Err(OnefoldError::Config(format!(
             "module {} is missing required frontmatter with a `when:` trigger (expected `---\\nwhen: ...\\n---`)",
             path.display()
         )));
@@ -51,7 +51,7 @@ pub fn parse_module_markdown(raw: &str, path: &Path) -> Result<ParsedModule> {
         }
     }
     let Some(close_idx) = end_idx else {
-        return Err(KithError::Config(format!(
+        return Err(OnefoldError::Config(format!(
             "module {} has unclosed frontmatter (missing closing `---`)",
             path.display()
         )));
@@ -69,7 +69,7 @@ pub fn parse_module_markdown(raw: &str, path: &Path) -> Result<ParsedModule> {
             continue;
         }
         let Some((raw_key, raw_val)) = trimmed.split_once(':') else {
-            return Err(KithError::Config(format!(
+            return Err(OnefoldError::Config(format!(
                 "module {}:{line_no}: expected `key: value` in frontmatter, got `{trimmed}`",
                 path.display()
             )));
@@ -80,7 +80,7 @@ pub fn parse_module_markdown(raw: &str, path: &Path) -> Result<ParsedModule> {
         match key {
             "when" => {
                 if when.is_some() {
-                    return Err(KithError::Config(format!(
+                    return Err(OnefoldError::Config(format!(
                         "module {}:{line_no}: duplicate `when` key in frontmatter",
                         path.display()
                     )));
@@ -90,14 +90,14 @@ pub fn parse_module_markdown(raw: &str, path: &Path) -> Result<ParsedModule> {
             }
             "inline" => {
                 if inline.is_some() {
-                    return Err(KithError::Config(format!(
+                    return Err(OnefoldError::Config(format!(
                         "module {}:{line_no}: duplicate `inline` key in frontmatter",
                         path.display()
                     )));
                 }
                 let parsed = parse_scalar_string(val, path, line_no, "inline")?;
                 if parsed.chars().count() > MAX_INLINE_CHARS {
-                    return Err(KithError::Config(format!(
+                    return Err(OnefoldError::Config(format!(
                         "module {}:{line_no}: `inline` digest exceeds {MAX_INLINE_CHARS} characters; keep always-loaded axioms crisp and put detail in the module body",
                         path.display()
                     )));
@@ -106,7 +106,7 @@ pub fn parse_module_markdown(raw: &str, path: &Path) -> Result<ParsedModule> {
             }
             "runtimes" => {
                 if runtimes.is_some() {
-                    return Err(KithError::Config(format!(
+                    return Err(OnefoldError::Config(format!(
                         "module {}:{line_no}: duplicate `runtimes` key in frontmatter",
                         path.display()
                     )));
@@ -115,8 +115,8 @@ pub fn parse_module_markdown(raw: &str, path: &Path) -> Result<ParsedModule> {
                 runtimes = Some(parsed);
             }
             unknown => {
-                return Err(KithError::Config(format!(
-                    "module {}:{line_no}: unknown frontmatter key `{unknown}` (allowed: when, inline, runtimes; this module may require a newer kith — installed v{})",
+                return Err(OnefoldError::Config(format!(
+                    "module {}:{line_no}: unknown frontmatter key `{unknown}` (allowed: when, inline, runtimes; this module may require a newer onefold — installed v{})",
                     path.display(),
                     env!("CARGO_PKG_VERSION")
                 )));
@@ -125,7 +125,7 @@ pub fn parse_module_markdown(raw: &str, path: &Path) -> Result<ParsedModule> {
     }
 
     let Some(when_val) = when else {
-        return Err(KithError::Config(format!(
+        return Err(OnefoldError::Config(format!(
             "module {} frontmatter is missing required `when:` trigger",
             path.display()
         )));
@@ -162,7 +162,7 @@ fn looks_like_frontmatter(lines: &[&str]) -> bool {
 
 fn parse_scalar_string(raw: &str, path: &Path, line_no: usize, key: &str) -> Result<String> {
     if raw.is_empty() {
-        return Err(KithError::Config(format!(
+        return Err(OnefoldError::Config(format!(
             "module {}:{line_no}: `{key}` must not be empty",
             path.display()
         )));
@@ -176,7 +176,7 @@ fn parse_scalar_string(raw: &str, path: &Path, line_no: usize, key: &str) -> Res
     };
     let trimmed = unquoted.trim();
     if trimmed.is_empty() {
-        return Err(KithError::Config(format!(
+        return Err(OnefoldError::Config(format!(
             "module {}:{line_no}: `{key}` must not be empty",
             path.display()
         )));
@@ -195,7 +195,7 @@ fn parse_runtime_list(
         Some(end) => {
             let trailing = raw[end + 1..].trim();
             if !trailing.is_empty() && !trailing.starts_with('#') {
-                return Err(KithError::Config(format!(
+                return Err(OnefoldError::Config(format!(
                     "module {}:{line_no}: unexpected trailing content after `]` in `runtimes`: `{trailing}`",
                     path.display()
                 )));
@@ -205,14 +205,14 @@ fn parse_runtime_list(
         None => raw,
     };
     if !before_comment.starts_with('[') || !before_comment.ends_with(']') {
-        return Err(KithError::Config(format!(
+        return Err(OnefoldError::Config(format!(
             "module {}:{line_no}: `runtimes` must be an inline list like `[codex, claude]`",
             path.display()
         )));
     }
     let inner = &before_comment[1..before_comment.len() - 1].trim();
     if inner.is_empty() {
-        return Err(KithError::Config(format!(
+        return Err(OnefoldError::Config(format!(
             "module {}:{line_no}: `runtimes` must not be empty (omit the key to target all runtimes)",
             path.display()
         )));
@@ -224,7 +224,7 @@ fn parse_runtime_list(
     for item in inner.split(',') {
         let token = item.trim().trim_matches(['"', '\'']);
         if token.is_empty() {
-            return Err(KithError::Config(format!(
+            return Err(OnefoldError::Config(format!(
                 "module {}:{line_no}: empty entry in `runtimes` list",
                 path.display()
             )));
@@ -237,22 +237,22 @@ fn parse_runtime_list(
             }
             Err(_) => {
                 if let Some(suggestion) = suggest_runtime_typo(token) {
-                    return Err(KithError::Config(format!(
+                    return Err(OnefoldError::Config(format!(
                         "module {}:{line_no}: unknown runtime `{token}` in `runtimes` (did you mean `{suggestion}`?)",
                         path.display()
                     )));
                 }
                 unknown_tokens.push(token.to_string());
                 warnings.push(format!(
-                    "module {}:{line_no}: ignoring unknown runtime `{token}` (upgrade kith if this is a newer runtime)",
+                    "module {}:{line_no}: ignoring unknown runtime `{token}` (upgrade onefold if this is a newer runtime)",
                     path.display()
                 ));
             }
         }
     }
     if out.is_empty() {
-        return Err(KithError::Config(format!(
-            "module {}:{line_no}: no recognized runtimes in `runtimes` list ({}); check spelling or upgrade kith if this module targets a newer runtime",
+        return Err(OnefoldError::Config(format!(
+            "module {}:{line_no}: no recognized runtimes in `runtimes` list ({}); check spelling or upgrade onefold if this module targets a newer runtime",
             path.display(),
             unknown_tokens.join(", ")
         )));

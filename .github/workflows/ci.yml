@@ -47,7 +47,7 @@ jobs:
       - name: Release build & smoke check
         run: |
           cargo build --release --locked
-          ./target/release/kith --version
+          ./target/release/onefold --version
         shell: bash
 
   msrv:

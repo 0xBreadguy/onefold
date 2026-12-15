@@ -4,8 +4,8 @@ use std::path::{Path, PathBuf};
 use serde::Serialize;
 
 use crate::config::{ANTIGRAVITY_RULE_BYTE_LIMIT, LoadedConfig, RuntimeKind};
-use crate::env::KithEnv;
-use crate::error::{CommandErrorDetail, KithError, Result};
+use crate::env::OnefoldEnv;
+use crate::error::{CommandErrorDetail, OnefoldError, Result};
 use crate::fs_safe::{read_regular_optional, with_reader_lock};
 use crate::install::{hash_asset_bytes, path_within_root};
 use crate::markers::{extract_block, splice_block};
@@ -60,7 +60,7 @@ pub struct RetiredTargetRow {
 pub struct DoctorErrorReport {
     pub report_schema: u32,
     pub command: String,
-    pub kith_version: String,
+    pub onefold_version: String,
     pub os: String,
     pub ok: bool,
     pub next_action: NextAction,
@@ -68,11 +68,11 @@ pub struct DoctorErrorReport {
 }
 
 impl DoctorErrorReport {
-    pub fn from_error(err: &KithError) -> Self {
+    pub fn from_error(err: &OnefoldError) -> Self {
         Self {
             report_schema: CURRENT_DOCTOR_REPORT_SCHEMA,
             command: "doctor".to_string(),
-            kith_version: env!("CARGO_PKG_VERSION").to_string(),
+            onefold_version: env!("CARGO_PKG_VERSION").to_string(),
             os: std::env::consts::OS.to_string(),
             ok: false,
             next_action: NextAction::Review,
@@ -105,7 +105,7 @@ pub struct AssetDoctorRow {
 pub struct DoctorReport {
     pub report_schema: u32,
     pub command: String,
-    pub kith_version: String,
+    pub onefold_version: String,
     pub os: String,
     pub ok: bool,
     pub next_action: NextAction,
@@ -132,13 +132,13 @@ impl DoctorReport {
     pub fn format_human(&self) -> String {
         let mut out = String::new();
         out.push_str(&format!(
-            "kith doctor: {} (v{}, {}, next_action: {})\n",
+            "onefold doctor: {} (v{}, {}, next_action: {})\n",
             if self.ok {
                 "OK"
             } else {
                 "DRIFT / FINDINGS DETECTED"
             },
-            self.kith_version,
+            self.onefold_version,
             self.os,
             next_action_label(&self.next_action)
         ));
@@ -265,7 +265,7 @@ fn next_action_label(a: &NextAction) -> &'static str {
 }
 
 pub fn run_doctor(
-    env: &KithEnv,
+    env: &OnefoldEnv,
     loaded: &LoadedConfig,
     bundle: &RenderedBundle,
     target_plan: &TargetPlan,
@@ -277,7 +277,7 @@ pub fn run_doctor(
 }
 
 fn run_doctor_unlocked(
-    env: &KithEnv,
+    env: &OnefoldEnv,
     loaded: &LoadedConfig,
     bundle: &RenderedBundle,
     target_plan: &TargetPlan,
@@ -303,7 +303,7 @@ fn run_doctor_unlocked(
                 TargetHealth::Conflict
             }
             Ok(None) => {
-                findings.push("instruction file is absent; run `kith install --apply`".into());
+                findings.push("instruction file is absent; run `onefold install --apply`".into());
                 if target.runtime == RuntimeKind::Antigravity {
                     let projected = bundle.block_for(target.runtime).content.len() + 1;
                     if projected > ANTIGRAVITY_RULE_BYTE_LIMIT {
@@ -359,7 +359,7 @@ fn run_doctor_unlocked(
                             }
                             Ok(None) => {
                                 findings.push(
-                                    "kith managed block is absent; run `kith install --apply`"
+                                    "onefold managed block is absent; run `onefold install --apply`"
                                         .into(),
                                 );
                                 TargetHealth::Missing
@@ -369,7 +369,7 @@ fn run_doctor_unlocked(
                                 match receipt {
                                     None => {
                                         findings.push(
-                                            "managed block exists on disk with no kith receipt; run `kith install --adopt --apply` if intentional".into(),
+                                            "managed block exists on disk with no onefold receipt; run `onefold install --adopt --apply` if intentional".into(),
                                         );
                                         needs_review = true;
                                         TargetHealth::Conflict
@@ -387,7 +387,7 @@ fn run_doctor_unlocked(
                                             || rec.input_sha256 != bundle.input_sha256 =>
                                     {
                                         findings.push(
-                                            "config or overlay changed since last install; run `kith install --apply`".into(),
+                                            "config or overlay changed since last install; run `onefold install --apply`".into(),
                                         );
                                         TargetHealth::Outdated
                                     }
@@ -452,7 +452,7 @@ fn run_doctor_unlocked(
         let mut findings = Vec::new();
         let health = if !path_within_root(&path, &env.home_dir) {
             findings.push(
-                "stale target receipt points outside current home directory; run `kith install --apply` to clean up"
+                "stale target receipt points outside current home directory; run `onefold install --apply` to clean up"
                     .into(),
             );
             TargetHealth::Orphaned
@@ -464,7 +464,7 @@ fn run_doctor_unlocked(
                 }
                 Ok(None) => {
                     findings.push(
-                        "retired runtime receipt remains (file already absent); run `kith install --apply` to drop receipt"
+                        "retired runtime receipt remains (file already absent); run `onefold install --apply` to drop receipt"
                             .into(),
                     );
                     TargetHealth::Orphaned
@@ -481,7 +481,7 @@ fn run_doctor_unlocked(
                         }
                         Ok(None) => {
                             findings.push(
-                                "retired runtime receipt remains (block already absent); run `kith install --apply` to drop receipt"
+                                "retired runtime receipt remains (block already absent); run `onefold install --apply` to drop receipt"
                                     .into(),
                             );
                             TargetHealth::Orphaned
@@ -490,13 +490,13 @@ fn run_doctor_unlocked(
                             let on_disk_sha = sha256_hex(block.as_bytes());
                             if on_disk_sha != rec.block_sha256 {
                                 findings.push(
-                                    "retired runtime's kith block was edited externally; inspect or run `kith install --adopt --apply`"
+                                    "retired runtime's onefold block was edited externally; inspect or run `onefold install --adopt --apply`"
                                         .into(),
                                 );
                                 TargetHealth::Tampered
                             } else {
                                 findings.push(
-                                    "runtime is no longer active on this host; run `kith install --apply` to retire its managed block"
+                                    "runtime is no longer active on this host; run `onefold install --apply` to retire its managed block"
                                         .into(),
                                 );
                                 TargetHealth::Orphaned
@@ -569,7 +569,7 @@ fn run_doctor_unlocked(
             health: TargetHealth::Orphaned,
             is_binary: rec.is_binary,
             findings: vec![
-                "retired module asset still recorded in receipts; run `kith install --apply` interactively to clean up"
+                "retired module asset still recorded in receipts; run `onefold install --apply` interactively to clean up"
                     .into(),
             ],
         });
@@ -602,7 +602,7 @@ fn run_doctor_unlocked(
                             ));
                         } else {
                             t3_findings.push(format!(
-                                "T3 Antigravity home {} does not link shared AGENTS.md (fix: `kith t3 link-antigravity --apply`)",
+                                "T3 Antigravity home {} does not link shared AGENTS.md (fix: `onefold t3 link-antigravity --apply`)",
                                 home.agents_link_path.display()
                             ));
                             overall_ok = false;
@@ -685,7 +685,7 @@ fn run_doctor_unlocked(
     Ok(DoctorReport {
         report_schema: CURRENT_DOCTOR_REPORT_SCHEMA,
         command: "doctor".to_string(),
-        kith_version: env!("CARGO_PKG_VERSION").to_string(),
+        onefold_version: env!("CARGO_PKG_VERSION").to_string(),
         os: std::env::consts::OS.to_string(),
         ok: overall_ok,
         next_action,
@@ -742,7 +742,7 @@ fn check_runtime_env_override(
         return;
     }
     warnings.push(format!(
-        "{env_var} is set to {} in this shell, while kith writes to {}; verify {} reads that path",
+        "{env_var} is set to {} in this shell, while onefold writes to {}; verify {} reads that path",
         env_path.display(),
         target.instruction_path.display(),
         runtime.as_str()
@@ -750,7 +750,7 @@ fn check_runtime_env_override(
 }
 
 fn check_asset(
-    env: &KithEnv,
+    env: &OnefoldEnv,
     receipts: &ReceiptStore,
     key: String,
     install_path: &Path,
@@ -769,12 +769,12 @@ fn check_asset(
                 && r.install_path != install_path
             {
                 findings.push(format!(
-                    "module asset moved from {} to {}; run `kith install --apply`",
+                    "module asset moved from {} to {}; run `onefold install --apply`",
                     r.install_path.display(),
                     install_path.display()
                 ));
             } else {
-                findings.push("installed asset missing; run `kith install --apply`".into());
+                findings.push("installed asset missing; run `onefold install --apply`".into());
             }
             TargetHealth::Missing
         }
@@ -799,7 +799,7 @@ fn check_asset(
                     TargetHealth::Tampered
                 } else if on_disk_for_desired != expected_sha || r.is_binary != is_binary {
                     findings.push(
-                        "source asset changed since last install; run `kith install --apply`"
+                        "source asset changed since last install; run `onefold install --apply`"
                             .into(),
                     );
                     TargetHealth::Outdated

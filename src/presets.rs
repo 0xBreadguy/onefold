@@ -2,7 +2,7 @@ use std::borrow::Cow;
 
 use crate::config::RuntimeKind;
 
-const SKILL_SOURCE: &str = include_str!("../skills/kith/SKILL.md");
+const SKILL_SOURCE: &str = include_str!("../skills/onefold/SKILL.md");
 
 pub struct StarterBundle {
     pub manifest_toml: String,
@@ -25,9 +25,9 @@ pub fn build_starter(
         r#"schema = 1
 runtimes = [{runtime_list}]
 
-# Flat, content-only overlays (local kith.toml always retains install authority):
+# Flat, content-only overlays (local onefold.toml always retains install authority):
 # [[overlays]]
-# path = "~/private-kith"
+# path = "~/private-onefold"
 # allow_override = false
 
 [t3]
@@ -48,7 +48,10 @@ link_antigravity = {link_antigravity}
                 "modules/visual/references/examples.md",
                 Cow::Borrowed(EXAMPLE_VISUAL_REFERENCES),
             ),
-            ("modules/kith.md", Cow::Owned(build_kith_operator_module())),
+            (
+                "modules/onefold.md",
+                Cow::Owned(build_onefold_operator_module()),
+            ),
         ]
     } else {
         Vec::new()
@@ -61,10 +64,10 @@ link_antigravity = {link_antigravity}
     }
 }
 
-fn build_kith_operator_module() -> String {
+fn build_onefold_operator_module() -> String {
     let body = strip_leading_frontmatter(SKILL_SOURCE).trim_start_matches('\n');
     format!(
-        "---\nwhen: Inspecting, updating, diffing, or auditing the user's persistent kith instructions, taste modules, or multi-machine setup\ninline: Edit shared rules in ~/.config/kith/ and host overrides in ~/.local/share/kith/host.toml; run `kith install --diff` before `--apply` and verify with `kith doctor --json`.\n---\n\n{body}"
+        "---\nwhen: Inspecting, updating, diffing, or auditing the user's persistent onefold instructions, taste modules, or multi-machine setup\ninline: Edit shared rules in ~/.config/onefold/ and host overrides in ~/.local/share/onefold/host.toml; run `onefold install --diff` before `--apply` and verify with `onefold doctor --json`.\n---\n\n{body}"
     )
 }
 

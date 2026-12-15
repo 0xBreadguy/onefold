@@ -75,7 +75,7 @@ jobs:
           set -euo pipefail
           TAG="${GITHUB_REF_NAME}"
           TARGET="${{ matrix.target }}"
-          STAGE="dist/kith-${TAG}-${TARGET}"
+          STAGE="dist/onefold-${TAG}-${TARGET}"
           mkdir -p "$STAGE"
 
           python3 scripts/check_notices.py
@@ -83,21 +83,21 @@ jobs:
 
           cp LICENSE README.md "$STAGE/"
           if [ "${{ matrix.archive }}" = "zip" ]; then
-            cp "target/${TARGET}/release/kith.exe" "$STAGE/kith.exe"
-            (cd dist && 7z a -tzip "kith-${TAG}-${TARGET}.zip" "kith-${TAG}-${TARGET}")
+            cp "target/${TARGET}/release/onefold.exe" "$STAGE/onefold.exe"
+            (cd dist && 7z a -tzip "onefold-${TAG}-${TARGET}.zip" "onefold-${TAG}-${TARGET}")
           else
-            cp "target/${TARGET}/release/kith" "$STAGE/kith"
-            chmod 755 "$STAGE/kith"
-            tar -C dist -czf "dist/kith-${TAG}-${TARGET}.tar.gz" "kith-${TAG}-${TARGET}"
+            cp "target/${TARGET}/release/onefold" "$STAGE/onefold"
+            chmod 755 "$STAGE/onefold"
+            tar -C dist -czf "dist/onefold-${TAG}-${TARGET}.tar.gz" "onefold-${TAG}-${TARGET}"
           fi
 
       - name: Upload release archive
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: kith-${{ matrix.target }}
+          name: onefold-${{ matrix.target }}
           path: |
-            dist/kith-*.tar.gz
-            dist/kith-*.zip
+            dist/onefold-*.tar.gz
+            dist/onefold-*.zip
 
   publish:
     needs: build
@@ -120,7 +120,7 @@ jobs:
         run: |
           set -euo pipefail
           cd release-assets
-          sha256sum kith-* > SHA256SUMS.txt
+          sha256sum onefold-* > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
       - name: Create or update GitHub Release
@@ -135,6 +135,6 @@ jobs:
           else
             gh release create "$TAG" release-assets/* \
               --verify-tag \
-              --title "kith ${TAG}" \
+              --title "onefold ${TAG}" \
               --generate-notes
           fi

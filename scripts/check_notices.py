@@ -86,11 +86,11 @@ def find_license_files(crate_dir: Path, explicit_license_file: str | None) -> li
 
 def render_license_bundle(packages: list[dict]) -> str:
     sections: list[str] = [
-        "kith — Third-Party License Texts",
-        "================================",
+        "onefold — Third-Party License Texts",
+        "===================================",
         "",
         "This bundle contains the license and notice texts for third-party crates",
-        "statically linked into prebuilt kith release binaries.",
+        "statically linked into prebuilt onefold release binaries.",
         "",
     ]
 

@@ -1,21 +1,21 @@
 [package]
-name = "kith-cli"
+name = "onefold"
 version = "0.2.1"
 edition = "2024"
 rust-version = "1.88"
 license = "MIT"
 description = "Single-binary portable context compiler for coding agents (standalone or with T3 Code)"
-repository = "https://github.com/0xBreadguy/kith"
+repository = "https://github.com/0xBreadguy/onefold"
 readme = "README.md"
 keywords = ["cli", "ai", "t3code", "agents", "context"]
 categories = ["command-line-utilities", "development-tools"]
 
 [lib]
-name = "kith"
+name = "onefold"
 path = "src/lib.rs"
 
 [[bin]]
-name = "kith"
+name = "onefold"
 path = "src/main.rs"
 
 [dependencies]

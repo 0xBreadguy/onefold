@@ -1,22 +1,22 @@
 #!/bin/sh
-# Install a prebuilt kith binary from GitHub Releases with SHA-256 verification.
+# Install a prebuilt onefold binary from GitHub Releases with SHA-256 verification.
 #
 # Usage:
-#   curl -fsSL https://raw.githubusercontent.com/0xBreadguy/kith/v0.2.1/scripts/install.sh | sh
+#   curl -fsSL https://raw.githubusercontent.com/0xBreadguy/onefold/v0.2.1/scripts/install.sh | sh
 #
 # Optional environment overrides:
-#   KITH_VERSION=v0.2.1          Release tag to install (default: v0.2.1)
-#   KITH_INSTALL_DIR=~/.local/bin Destination directory (default: $HOME/.local/bin)
+#   ONEFOLD_VERSION=v0.2.1          Release tag to install (default: v0.2.1)
+#   ONEFOLD_INSTALL_DIR=~/.local/bin Destination directory (default: $HOME/.local/bin)
 
 set -eu
 
-REPO="0xBreadguy/kith"
+REPO="0xBreadguy/onefold"
 DEFAULT_VERSION="v0.2.1"
-VERSION="${KITH_VERSION:-$DEFAULT_VERSION}"
-INSTALL_DIR="${KITH_INSTALL_DIR:-$HOME/.local/bin}"
+VERSION="${ONEFOLD_VERSION:-$DEFAULT_VERSION}"
+INSTALL_DIR="${ONEFOLD_INSTALL_DIR:-$HOME/.local/bin}"
 
 fail() {
-    printf 'kith install error: %s\n' "$1" >&2
+    printf 'onefold install error: %s\n' "$1" >&2
     exit 1
 }
 
@@ -57,7 +57,7 @@ need_cmd curl
 need_cmd tar
 
 TARGET="$(detect_target)"
-ARCHIVE="kith-${VERSION}-${TARGET}.tar.gz"
+ARCHIVE="onefold-${VERSION}-${TARGET}.tar.gz"
 BASE_URL="https://github.com/${REPO}/releases/download/${VERSION}"
 
 TMP_DIR="$(mktemp -d)"
@@ -82,12 +82,12 @@ fi
 printf 'Verified SHA-256: %s\n' "$ACTUAL"
 
 tar -xzf "${TMP_DIR}/${ARCHIVE}" -C "$TMP_DIR"
-SRC_BIN="${TMP_DIR}/kith-${VERSION}-${TARGET}/kith"
+SRC_BIN="${TMP_DIR}/onefold-${VERSION}-${TARGET}/onefold"
 [ -f "$SRC_BIN" ] || fail "archive did not contain expected binary ${SRC_BIN}"
 
 mkdir -p "$INSTALL_DIR"
-DEST_BIN="${INSTALL_DIR}/kith"
-TMP_DEST="${INSTALL_DIR}/.kith.tmp.$$"
+DEST_BIN="${INSTALL_DIR}/onefold"
+TMP_DEST="${INSTALL_DIR}/.onefold.tmp.$$"
 cp "$SRC_BIN" "$TMP_DEST"
 chmod 755 "$TMP_DEST"
 mv -f "$TMP_DEST" "$DEST_BIN"

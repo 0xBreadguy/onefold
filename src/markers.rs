@@ -2,7 +2,7 @@ use std::path::Path;
 
 use serde::Serialize;
 
-use crate::error::{KithError, Result};
+use crate::error::{OnefoldError, Result};
 use crate::render::{MARKER_BEGIN, MARKER_END, normalize_newlines, sha256_hex};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -33,7 +33,7 @@ pub enum RemoveOutcome {
     },
 }
 
-/// Locate `<!-- kith:begin --> ... <!-- kith:end -->` byte offsets directly in `raw`
+/// Locate `<!-- onefold:begin --> ... <!-- onefold:end -->` byte offsets directly in `raw`
 /// and return `(raw_start, raw_end, normalized_block)`.
 /// Fails closed on unpaired, inverted, or duplicated markers.
 fn find_block_span(raw: &str, path: &Path) -> Result<Option<(usize, usize, String)>> {
@@ -44,7 +44,7 @@ fn find_block_span(raw: &str, path: &Path) -> Result<Option<(usize, usize, Strin
         return Ok(None);
     }
     if begin_positions.len() != 1 || end_positions.len() != 1 {
-        return Err(KithError::MarkerConflict {
+        return Err(OnefoldError::MarkerConflict {
             path: path.to_path_buf(),
             reason: format!(
                 "expected 1 begin and 1 end marker, found {} begin and {} end",
@@ -56,7 +56,7 @@ fn find_block_span(raw: &str, path: &Path) -> Result<Option<(usize, usize, Strin
     let start = begin_positions[0];
     let end_marker_start = end_positions[0];
     if end_marker_start < start {
-        return Err(KithError::MarkerConflict {
+        return Err(OnefoldError::MarkerConflict {
             path: path.to_path_buf(),
             reason: "end marker appears before begin marker".into(),
         });
@@ -66,7 +66,7 @@ fn find_block_span(raw: &str, path: &Path) -> Result<Option<(usize, usize, Strin
     Ok(Some((start, end, block)))
 }
 
-/// Extract the exact normalized `<!-- kith:begin --> ... <!-- kith:end -->` block if present.
+/// Extract the exact normalized `<!-- onefold:begin --> ... <!-- onefold:end -->` block if present.
 /// Fails closed on unpaired, inverted, or duplicated markers.
 pub fn extract_block(text: &str, path: &Path) -> Result<Option<(usize, usize, String)>> {
     find_block_span(text, path)
@@ -148,7 +148,7 @@ pub fn splice_block(existing: Option<&str>, new_block: &str, path: &Path) -> Res
     }
 }
 
-/// Remove only the `<!-- kith:begin --> ... <!-- kith:end -->` block, preserving all user text
+/// Remove only the `<!-- onefold:begin --> ... <!-- onefold:end -->` block, preserving all user text
 /// and line endings outside the markers.
 pub fn remove_block(existing: &str, path: &Path) -> Result<RemoveOutcome> {
     let Some((start, end, _block)) = find_block_span(existing, path)? else {
@@ -244,8 +244,8 @@ mod tests {
     #[test]
     fn detects_malformed_markers() {
         let p = Path::new("/tmp/AGENTS.md");
-        assert!(extract_block("<!-- kith:begin -->\norphan", p).is_err());
-        assert!(extract_block("<!-- kith:end -->\n<!-- kith:begin -->", p).is_err());
+        assert!(extract_block("<!-- onefold:begin -->\norphan", p).is_err());
+        assert!(extract_block("<!-- onefold:end -->\n<!-- onefold:begin -->", p).is_err());
     }
 
     #[test]

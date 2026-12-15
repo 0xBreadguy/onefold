@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use serde::Serialize;
 
 use crate::config::{LoadedConfig, RuntimeKind};
-use crate::env::KithEnv;
+use crate::env::OnefoldEnv;
 use crate::t3::{T3Discovery, discover_t3};
 
 #[derive(Debug, Clone, Serialize)]
@@ -40,11 +40,11 @@ pub struct TargetPlan {
 /// optional `<data_dir>/host.toml`, host presence gating, and read-only T3 discovery.
 ///
 /// Crucially:
-/// - `kith` writes only to canonical shared runtime homes (`~/.codex`, `~/.claude`,
+/// - `onefold` writes only to canonical shared runtime homes (`~/.codex`, `~/.claude`,
 ///   `~/.config/opencode`, `~/.gemini/config`, `~/.grok`).
 /// - By default, runtimes are presence-gated: a runtime is targeted only if its
 ///   config home directory exists on this host or T3 discovery finds an enabled
-///   provider instance / profile home for it. `kith` never creates unused runtime
+///   provider instance / profile home for it. `onefold` never creates unused runtime
 ///   directories on headless or single-tool machines.
 /// - Setting `runtimes = [...]` in `<data_dir>/host.toml` explicitly overrides
 ///   presence gating (useful to pre-seed a runtime before its first launch).
@@ -52,7 +52,7 @@ pub struct TargetPlan {
 ///   write targets (replacing a symlink there with a regular file breaks T3 Codex startup).
 /// - Custom per-instance `homePath`s discovered in T3 are surfaced as explicit warnings
 ///   rather than silently overwritten.
-pub fn resolve_targets(env: &KithEnv, loaded: &LoadedConfig) -> TargetPlan {
+pub fn resolve_targets(env: &OnefoldEnv, loaded: &LoadedConfig) -> TargetPlan {
     let t3 = if loaded.manifest.t3.discover {
         Some(discover_t3(env, &loaded.effective_t3_state_dir))
     } else {

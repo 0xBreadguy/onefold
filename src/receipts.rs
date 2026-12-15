@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::config::RuntimeKind;
-use crate::error::{KithError, Result};
+use crate::error::{OnefoldError, Result};
 use crate::fs_safe::{MAX_CONFIG_FILE_BYTES, atomic_write, read_bounded_string};
 
 pub const CURRENT_RECEIPT_SCHEMA: u32 = 1;
@@ -45,7 +45,7 @@ pub struct ReceiptStore {
     /// Keyed by logical asset id (`<module>` or `<module>/references/<rel>`).
     #[serde(default)]
     pub assets: BTreeMap<String, AssetReceipt>,
-    /// Keyed by symlink path string for kith-created T3 Antigravity bridges.
+    /// Keyed by symlink path string for onefold-created T3 Antigravity bridges.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub bridge_links: BTreeMap<String, BridgeLinkReceipt>,
 }
@@ -69,48 +69,50 @@ impl ReceiptStore {
             return Ok(Self::default());
         }
         let raw = read_bounded_string(path, MAX_CONFIG_FILE_BYTES)?;
-        let value: serde_json::Value = serde_json::from_str(&raw).map_err(|e| KithError::Json {
-            path: path.to_path_buf(),
-            source: e,
-        })?;
+        let value: serde_json::Value =
+            serde_json::from_str(&raw).map_err(|e| OnefoldError::Json {
+                path: path.to_path_buf(),
+                source: e,
+            })?;
         // Day-1 persistence invariant: check `schema` before full typed deserialization so
         // newer receipt schemas that change field shapes still fail with an upgrade message.
         if let Some(schema_val) = value.get("schema") {
             let schema = schema_val.as_u64().ok_or_else(|| {
-                KithError::Config(format!(
+                OnefoldError::Config(format!(
                     "invalid non-integer receipt store schema at {}",
                     path.display()
                 ))
             })?;
             if schema > CURRENT_RECEIPT_SCHEMA as u64 {
-                return Err(KithError::Config(format!(
-                    "receipt store at {} has schema {} which is newer than this kith binary (max schema {}); upgrade kith before modifying state",
+                return Err(OnefoldError::Config(format!(
+                    "receipt store at {} has schema {} which is newer than this onefold binary (max schema {}); upgrade onefold before modifying state",
                     path.display(),
                     schema,
                     CURRENT_RECEIPT_SCHEMA
                 )));
             }
             if schema == 0 {
-                return Err(KithError::Config(format!(
+                return Err(OnefoldError::Config(format!(
                     "invalid receipt store schema 0 at {}",
                     path.display()
                 )));
             }
         }
-        let store: ReceiptStore = serde_json::from_value(value).map_err(|e| KithError::Json {
-            path: path.to_path_buf(),
-            source: e,
-        })?;
+        let store: ReceiptStore =
+            serde_json::from_value(value).map_err(|e| OnefoldError::Json {
+                path: path.to_path_buf(),
+                source: e,
+            })?;
         if store.schema > CURRENT_RECEIPT_SCHEMA {
-            return Err(KithError::Config(format!(
-                "receipt store at {} has schema {} which is newer than this kith binary (max schema {}); upgrade kith before modifying state",
+            return Err(OnefoldError::Config(format!(
+                "receipt store at {} has schema {} which is newer than this onefold binary (max schema {}); upgrade onefold before modifying state",
                 path.display(),
                 store.schema,
                 CURRENT_RECEIPT_SCHEMA
             )));
         }
         if store.schema == 0 {
-            return Err(KithError::Config(format!(
+            return Err(OnefoldError::Config(format!(
                 "invalid receipt store schema 0 at {}",
                 path.display()
             )));
@@ -119,7 +121,7 @@ impl ReceiptStore {
     }
 
     pub fn save(&self, path: &Path) -> Result<()> {
-        let mut bytes = serde_json::to_vec_pretty(self).map_err(|e| KithError::Json {
+        let mut bytes = serde_json::to_vec_pretty(self).map_err(|e| OnefoldError::Json {
             path: path.to_path_buf(),
             source: e,
         })?;

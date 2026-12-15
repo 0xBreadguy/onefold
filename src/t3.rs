@@ -5,8 +5,8 @@ use serde::Serialize;
 use serde_json::Value;
 
 use crate::config::RuntimeKind;
-use crate::env::{KithEnv, expand_tilde};
-use crate::error::{KithError, Result};
+use crate::env::{OnefoldEnv, expand_tilde};
+use crate::error::{OnefoldError, Result};
 use crate::fs_safe::{MAX_CONFIG_FILE_BYTES, assert_safe_target, read_bounded_string};
 
 #[derive(Debug, Clone, Serialize)]
@@ -111,7 +111,7 @@ impl BridgeActionOutcome {
 }
 
 /// Strictly read-only inspection of T3 Code state under `state_dir` (default `~/.t3/userdata`).
-pub fn discover_t3(env: &KithEnv, state_dir: &Path) -> T3Discovery {
+pub fn discover_t3(env: &OnefoldEnv, state_dir: &Path) -> T3Discovery {
     let mut notes = Vec::new();
     let settings_path = state_dir.join("settings.json");
     let mut settings_present = false;
@@ -380,10 +380,10 @@ fn inspect_codex_shadows(
 /// pointing to `~/.gemini/config/AGENTS.md` when absent; never overwrites a real file
 /// or a symlink pointing elsewhere.
 ///
-/// When `require_existing_target` is true (standalone `kith t3 link-antigravity`), refuses
+/// When `require_existing_target` is true (standalone `onefold t3 link-antigravity`), refuses
 /// to create a dangling symlink before `~/.gemini/config/AGENTS.md` exists.
 pub fn link_antigravity_bridges(
-    env: &KithEnv,
+    env: &OnefoldEnv,
     state_dir: &Path,
     apply: bool,
     require_existing_target: bool,
@@ -394,7 +394,7 @@ pub fn link_antigravity_bridges(
 /// Same as [`link_antigravity_bridges`], calling `on_linked` immediately after each newly created
 /// symlink so callers can persist ownership receipts incrementally.
 pub fn link_antigravity_bridges_incremental(
-    env: &KithEnv,
+    env: &OnefoldEnv,
     state_dir: &Path,
     apply: bool,
     require_existing_target: bool,
@@ -424,7 +424,7 @@ pub fn link_antigravity_bridges_incremental(
             AntigravityBridgeState::Missing => {
                 if require_existing_target && !target_exists {
                     BridgeActionOutcome::SkippedConflict(format!(
-                        "shared target {} does not exist yet; run `kith install --apply` first",
+                        "shared target {} does not exist yet; run `onefold install --apply` first",
                         target.display()
                     ))
                 } else if !apply {
@@ -437,7 +437,7 @@ pub fn link_antigravity_bridges_incremental(
                     BridgeActionOutcome::SkippedConflict(err.to_string())
                 } else {
                     if let Some(parent) = home.agents_link_path.parent() {
-                        std::fs::create_dir_all(parent).map_err(|e| KithError::io(parent, e))?;
+                        std::fs::create_dir_all(parent).map_err(|e| OnefoldError::io(parent, e))?;
                     }
                     match create_file_symlink(&target, &home.agents_link_path) {
                         Ok(()) => BridgeActionOutcome::Linked,
@@ -446,7 +446,7 @@ pub fn link_antigravity_bridges_incremental(
                                 "Windows requires Developer Mode (or elevated privileges) to create file symlinks".into(),
                             )
                         }
-                        Err(err) => return Err(KithError::io(&home.agents_link_path, err)),
+                        Err(err) => return Err(OnefoldError::io(&home.agents_link_path, err)),
                     }
                 }
             }

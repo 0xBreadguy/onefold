@@ -4,8 +4,8 @@ use std::path::{Path, PathBuf};
 use serde::Serialize;
 
 use crate::config::{ANTIGRAVITY_RULE_BYTE_LIMIT, LoadedConfig, RuntimeKind};
-use crate::env::KithEnv;
-use crate::error::{KithError, Result};
+use crate::env::OnefoldEnv;
+use crate::error::{OnefoldError, Result};
 use crate::fs_safe::{
     assert_safe_target, atomic_write, read_regular_optional, read_unix_mode,
     save_first_touch_backup, save_override_backup, with_writer_lock,
@@ -139,7 +139,7 @@ pub struct UninstallOutcome {
 pub struct UninstallReport {
     pub report_schema: u32,
     pub command: String,
-    pub kith_version: String,
+    pub onefold_version: String,
     pub os: String,
     pub ok: bool,
     pub applied: bool,
@@ -202,7 +202,7 @@ pub struct InstallAssetRemovalView {
 pub struct InstallReport {
     pub report_schema: u32,
     pub command: String,
-    pub kith_version: String,
+    pub onefold_version: String,
     pub os: String,
     pub ok: bool,
     pub applied: bool,
@@ -276,7 +276,7 @@ pub struct InstallDiffReport {
     pub report_schema: u32,
     pub command: String,
     pub mode: String,
-    pub kith_version: String,
+    pub onefold_version: String,
     pub os: String,
     pub ok: bool,
     pub has_changes: bool,
@@ -303,7 +303,7 @@ pub struct InstallDiffReport {
 impl InstallDiffReport {
     pub fn format_human(&self) -> String {
         let mut out = String::new();
-        out.push_str("kith install --diff (read-only diff)\n");
+        out.push_str("onefold install --diff (read-only diff)\n");
         if self.targets.is_empty() {
             out.push_str("  (no active runtime targets on this host)\n");
         } else {
@@ -424,7 +424,7 @@ impl InstallPlan {
         InstallReport {
             report_schema: 1,
             command: "install".to_string(),
-            kith_version: env!("CARGO_PKG_VERSION").to_string(),
+            onefold_version: env!("CARGO_PKG_VERSION").to_string(),
             os: std::env::consts::OS.to_string(),
             ok: !self.has_bridge_failures(),
             applied,
@@ -542,9 +542,9 @@ impl InstallPlan {
     pub fn format_preview(&self, apply: bool) -> String {
         let mut out = String::new();
         out.push_str(if apply {
-            "kith install (applied)\n"
+            "onefold install (applied)\n"
         } else {
-            "kith install (preview — pass --apply to write)\n"
+            "onefold install (preview — pass --apply to write)\n"
         });
         out.push_str(&format!(
             "  contributing layers: {}\n",
@@ -606,15 +606,15 @@ impl InstallPlan {
         for rem in &self.target_retirements {
             let desc = match &rem.action {
                 TargetRetirementAction::DeleteFile => {
-                    "remove file (contained only kith block)".to_string()
+                    "remove file (contained only onefold block)".to_string()
                 }
                 TargetRetirementAction::RetainEmptyFile { reason } => {
-                    format!("clear kith block and keep empty file ({reason})")
+                    format!("clear onefold block and keep empty file ({reason})")
                 }
                 TargetRetirementAction::Rewrite {
                     preserved_user_lines,
                     ..
-                } => format!("strip kith block, preserving {preserved_user_lines} user lines"),
+                } => format!("strip onefold block, preserving {preserved_user_lines} user lines"),
                 TargetRetirementAction::DropReceiptOnly { reason } => {
                     format!("drop stale receipt ({reason})")
                 }
@@ -701,7 +701,7 @@ impl InstallPlan {
             }
         } else if self.unlinked_antigravity_homes > 0 {
             out.push_str(&format!(
-                "\n  T3 Antigravity note:\n    - {} unlinked T3 Antigravity home(s) found — run `kith t3 link-antigravity --apply` (or set `link_antigravity = true` in kith.toml)\n",
+                "\n  T3 Antigravity note:\n    - {} unlinked T3 Antigravity home(s) found — run `onefold t3 link-antigravity --apply` (or set `link_antigravity = true` in onefold.toml)\n",
                 self.unlinked_antigravity_homes
             ));
         }
@@ -729,7 +729,7 @@ impl InstallPlan {
 }
 
 pub fn plan_install(
-    env: &KithEnv,
+    env: &OnefoldEnv,
     loaded: &LoadedConfig,
     bundle: &RenderedBundle,
     target_plan: &TargetPlan,
@@ -737,7 +737,7 @@ pub fn plan_install(
     unattended: bool,
 ) -> Result<InstallPlan> {
     if unattended && adopt {
-        return Err(KithError::Config(
+        return Err(OnefoldError::Config(
             "--unattended cannot be combined with --adopt".into(),
         ));
     }
@@ -757,7 +757,7 @@ pub fn plan_install(
         };
         let existing_text = match &original_bytes {
             Some(bytes) => Some(String::from_utf8(bytes.clone()).map_err(|_| {
-                KithError::Config(format!(
+                OnefoldError::Config(format!(
                     "instruction file is not valid UTF-8: {}",
                     target.instruction_path.display()
                 ))
@@ -780,18 +780,18 @@ pub fn plan_install(
             match existing_receipt {
                 Some(rec) if &rec.block_sha256 != on_disk_block_sha => {
                     if !adopt {
-                        return Err(KithError::install_conflict(
+                        return Err(OnefoldError::install_conflict(
                             &target.instruction_path,
-                            "managed kith block was edited externally (hash differs from receipt); inspect the diff or pass --adopt to overwrite",
+                            "managed onefold block was edited externally (hash differs from receipt); inspect the diff or pass --adopt to overwrite",
                         ));
                     }
                     adopted_conflict = true;
                 }
                 None => {
                     if !adopt {
-                        return Err(KithError::install_conflict(
+                        return Err(OnefoldError::install_conflict(
                             &target.instruction_path,
-                            "found an existing kith block with no ownership receipt; pass --adopt to take ownership",
+                            "found an existing onefold block with no ownership receipt; pass --adopt to take ownership",
                         ));
                     }
                     adopted_conflict = true;
@@ -810,7 +810,7 @@ pub fn plan_install(
 
         let total_bytes = outcome.new_content.len();
         if target.runtime == RuntimeKind::Antigravity && total_bytes > ANTIGRAVITY_RULE_BYTE_LIMIT {
-            return Err(KithError::AntigravityCapExceeded {
+            return Err(OnefoldError::AntigravityCapExceeded {
                 path: target.instruction_path.clone(),
                 bytes: total_bytes,
                 limit: ANTIGRAVITY_RULE_BYTE_LIMIT,
@@ -921,7 +921,7 @@ pub fn plan_install(
         let existing_mode = read_unix_mode(&path)?;
 
         let text = String::from_utf8(bytes.clone()).map_err(|_| {
-            KithError::Config(format!(
+            OnefoldError::Config(format!(
                 "retired instruction file is not valid UTF-8: {}",
                 path.display()
             ))
@@ -936,7 +936,7 @@ pub fn plan_install(
                 existing_mode,
                 needs_override_backup: false,
                 action: TargetRetirementAction::DropReceiptOnly {
-                    reason: "kith managed block is already absent".into(),
+                    reason: "onefold managed block is already absent".into(),
                 },
             });
             continue;
@@ -946,9 +946,9 @@ pub fn plan_install(
         let mut needs_override_backup = false;
         if on_disk_sha != rec.block_sha256 {
             if !adopt {
-                return Err(KithError::install_conflict(
+                return Err(OnefoldError::install_conflict(
                     &path,
-                    "retired runtime's kith block was edited externally; inspect it or pass --adopt to strip",
+                    "retired runtime's onefold block was edited externally; inspect it or pass --adopt to strip",
                 ));
             }
             needs_override_backup = true;
@@ -956,7 +956,7 @@ pub fn plan_install(
 
         let action = match remove_block(&text, &path)? {
             RemoveOutcome::NotPresent => TargetRetirementAction::DropReceiptOnly {
-                reason: "kith managed block is already absent".into(),
+                reason: "onefold managed block is already absent".into(),
             },
             RemoveOutcome::DeleteFile => {
                 if rec.runtime == RuntimeKind::Antigravity && has_unowned_ag_bridge {
@@ -1026,7 +1026,7 @@ pub fn plan_install(
             let mut needs_override_backup = false;
             if on_disk_sha != rec.sha256 {
                 if !adopt {
-                    return Err(KithError::install_conflict(
+                    return Err(OnefoldError::install_conflict(
                         &rec.install_path,
                         "previous module asset path was edited externally before shape swap; pass --adopt to replace",
                     ));
@@ -1050,7 +1050,7 @@ pub fn plan_install(
                     let on_disk_sha = hash_asset_bytes(existing, rec.is_binary);
                     if rec.sha256 != on_disk_sha {
                         if !adopt {
-                            return Err(KithError::install_conflict(
+                            return Err(OnefoldError::install_conflict(
                                 &install_path,
                                 "installed module asset was modified externally; pass --adopt to overwrite",
                             ));
@@ -1060,7 +1060,7 @@ pub fn plan_install(
                 }
                 _ => {
                     if !adopt {
-                        return Err(KithError::install_conflict(
+                        return Err(OnefoldError::install_conflict(
                             &install_path,
                             "found an existing installed module asset with no ownership receipt; inspect it or pass --adopt to take ownership",
                         ));
@@ -1102,7 +1102,7 @@ pub fn plan_install(
             let mut needs_override_backup = false;
             if on_disk_sha != rec.sha256 {
                 if !adopt {
-                    return Err(KithError::install_conflict(
+                    return Err(OnefoldError::install_conflict(
                         &rec.install_path,
                         "retired module asset was edited externally; refusing to delete without --adopt",
                     ));
@@ -1143,8 +1143,8 @@ pub fn plan_install(
         for rem in &bridge_removals {
             items.push(format!("bridge {}", rem.link_path.display()));
         }
-        return Err(KithError::Config(format!(
-            "refusing retirements in --unattended mode ({}); review with `kith install` and run `kith install --apply` interactively",
+        return Err(OnefoldError::Config(format!(
+            "refusing retirements in --unattended mode ({}); review with `onefold install` and run `onefold install --apply` interactively",
             items.join(", ")
         )));
     }
@@ -1199,7 +1199,7 @@ pub fn plan_install(
 /// including externally modified or unreceipted files so users and agents can
 /// inspect before passing `--adopt`.
 pub fn diff_install(
-    env: &KithEnv,
+    env: &OnefoldEnv,
     loaded: &LoadedConfig,
     bundle: &RenderedBundle,
     target_plan: &TargetPlan,
@@ -1311,9 +1311,10 @@ pub fn diff_install(
         match extracted {
             None => {
                 has_changes = true;
-                let diff = unified_line_diff("", &rt_block.content, "(no kith block)", "compiled");
+                let diff =
+                    unified_line_diff("", &rt_block.content, "(no onefold block)", "compiled");
                 let note = projected_cap_note.or_else(|| {
-                    Some("existing user text outside kith markers will be preserved".into())
+                    Some("existing user text outside onefold markers will be preserved".into())
                 });
                 rows.push(InstallDiffTarget {
                     runtime: target.runtime,
@@ -1334,12 +1335,12 @@ pub fn diff_install(
                 let (mut status, mut note, conflict) = match receipt {
                     None => (
                         "unreceipted_conflict",
-                        Some("existing kith block has no ownership receipt; pass --adopt to take ownership".into()),
+                        Some("existing onefold block has no ownership receipt; pass --adopt to take ownership".into()),
                         true,
                     ),
                     Some(rec) if rec.block_sha256 != on_disk_sha => (
                         "tampered_conflict",
-                        Some("managed kith block was edited externally since last install; review diff before passing --adopt".into()),
+                        Some("managed onefold block was edited externally since last install; review diff before passing --adopt".into()),
                         true,
                     ),
                     Some(rec) => {
@@ -1371,8 +1372,8 @@ pub fn diff_install(
                     Some(unified_line_diff(
                         &on_disk_block,
                         &rt_block.content,
-                        "on-disk kith block",
-                        "compiled kith block",
+                        "on-disk onefold block",
+                        "compiled onefold block",
                     ))
                 } else {
                     None
@@ -1485,7 +1486,7 @@ pub fn diff_install(
                             path,
                             status: "drop_receipt_only".into(),
                             has_diff: false,
-                            note: Some("kith managed block is already absent".into()),
+                            note: Some("onefold managed block is already absent".into()),
                         });
                     }
                     Ok(Some((_, _, block))) => {
@@ -1498,7 +1499,7 @@ pub fn diff_install(
                                 status: "tampered_conflict".into(),
                                 has_diff: true,
                                 note: Some(
-                                    "retired runtime's kith block was edited externally; pass --adopt to strip"
+                                    "retired runtime's onefold block was edited externally; pass --adopt to strip"
                                         .into(),
                                 ),
                             });
@@ -1835,7 +1836,7 @@ pub fn diff_install(
         report_schema: 1,
         command: "install".to_string(),
         mode: "diff".to_string(),
-        kith_version: env!("CARGO_PKG_VERSION").to_string(),
+        onefold_version: env!("CARGO_PKG_VERSION").to_string(),
         os: std::env::consts::OS.to_string(),
         ok: !has_conflicts,
         has_changes,
@@ -1855,7 +1856,7 @@ pub fn diff_install(
 }
 
 pub fn apply_install(
-    env: &KithEnv,
+    env: &OnefoldEnv,
     loaded: &LoadedConfig,
     mut plan: InstallPlan,
 ) -> Result<InstallPlan> {
@@ -1867,15 +1868,15 @@ pub fn apply_install(
         for t in &plan.targets {
             let current = read_regular_optional(&t.path, &env.home_dir)?;
             if current != t.original_bytes {
-                return Err(KithError::concurrent_conflict(
+                return Err(OnefoldError::concurrent_conflict(
                     &t.path,
-                    "destination file changed on disk between preview and apply; rerun `kith install`",
+                    "destination file changed on disk between preview and apply; rerun `onefold install`",
                 ));
             }
             if current.is_some() && read_unix_mode(&t.path)? != t.existing_mode {
-                return Err(KithError::concurrent_conflict(
+                return Err(OnefoldError::concurrent_conflict(
                     &t.path,
-                    "destination file permissions changed on disk between preview and apply; rerun `kith install`",
+                    "destination file permissions changed on disk between preview and apply; rerun `onefold install`",
                 ));
             }
         }
@@ -1883,15 +1884,15 @@ pub fn apply_install(
             if !matches!(rem.action, TargetRetirementAction::DropReceiptOnly { .. }) {
                 let current = read_regular_optional(&rem.path, &env.home_dir)?;
                 if current != rem.original_bytes {
-                    return Err(KithError::concurrent_conflict(
+                    return Err(OnefoldError::concurrent_conflict(
                         &rem.path,
-                        "retired destination file changed on disk between preview and apply; rerun `kith install`",
+                        "retired destination file changed on disk between preview and apply; rerun `onefold install`",
                     ));
                 }
                 if current.is_some() && read_unix_mode(&rem.path)? != rem.existing_mode {
-                    return Err(KithError::concurrent_conflict(
+                    return Err(OnefoldError::concurrent_conflict(
                         &rem.path,
-                        "retired destination file permissions changed on disk between preview and apply; rerun `kith install`",
+                        "retired destination file permissions changed on disk between preview and apply; rerun `onefold install`",
                     ));
                 }
             }
@@ -1899,18 +1900,18 @@ pub fn apply_install(
         for a in &plan.assets {
             let current = read_regular_optional(&a.install_path, &env.data_dir)?;
             if current != a.original_bytes {
-                return Err(KithError::concurrent_conflict(
+                return Err(OnefoldError::concurrent_conflict(
                     &a.install_path,
-                    "installed module asset changed during apply; rerun `kith install`",
+                    "installed module asset changed during apply; rerun `onefold install`",
                 ));
             }
         }
         for rem in &plan.asset_removals {
             let current = read_regular_optional(&rem.install_path, &env.data_dir)?;
             if current != rem.expected_bytes {
-                return Err(KithError::concurrent_conflict(
+                return Err(OnefoldError::concurrent_conflict(
                     &rem.install_path,
-                    "retired module asset changed on disk between preview and apply; rerun `kith install`",
+                    "retired module asset changed on disk between preview and apply; rerun `onefold install`",
                 ));
             }
         }
@@ -1921,12 +1922,13 @@ pub fn apply_install(
             if br.remove_symlink {
                 if !validate_owned_bridge_symlink(&br.link_path, &br.expected_target, &br.state_dir)
                 {
-                    return Err(KithError::concurrent_conflict(
+                    return Err(OnefoldError::concurrent_conflict(
                         &br.link_path,
-                        "owned T3 Antigravity bridge symlink changed on disk during apply; rerun `kith install`",
+                        "owned T3 Antigravity bridge symlink changed on disk during apply; rerun `onefold install`",
                     ));
                 }
-                std::fs::remove_file(&br.link_path).map_err(|e| KithError::io(&br.link_path, e))?;
+                std::fs::remove_file(&br.link_path)
+                    .map_err(|e| OnefoldError::io(&br.link_path, e))?;
                 for action in &mut plan.bridge_actions {
                     if action.link_path == br.link_path
                         && action.outcome == BridgeActionOutcome::WouldRemove
@@ -1945,9 +1947,9 @@ pub fn apply_install(
             if !matches!(rem.action, TargetRetirementAction::DropReceiptOnly { .. }) {
                 let current = read_regular_optional(&rem.path, &env.home_dir)?;
                 if current != rem.original_bytes {
-                    return Err(KithError::concurrent_conflict(
+                    return Err(OnefoldError::concurrent_conflict(
                         &rem.path,
-                        "retired destination file changed on disk during apply; rerun `kith install`",
+                        "retired destination file changed on disk during apply; rerun `onefold install`",
                     ));
                 }
                 if rem.needs_override_backup
@@ -1969,7 +1971,7 @@ pub fn apply_install(
             match &rem.action {
                 TargetRetirementAction::DeleteFile => {
                     assert_safe_target(&rem.path, &env.home_dir)?;
-                    std::fs::remove_file(&rem.path).map_err(|e| KithError::io(&rem.path, e))?;
+                    std::fs::remove_file(&rem.path).map_err(|e| OnefoldError::io(&rem.path, e))?;
                 }
                 TargetRetirementAction::RetainEmptyFile { .. } => {
                     assert_safe_target(&rem.path, &env.home_dir)?;
@@ -1991,9 +1993,9 @@ pub fn apply_install(
             if a.changed {
                 let current = read_regular_optional(&a.install_path, &env.data_dir)?;
                 if current != a.original_bytes {
-                    return Err(KithError::concurrent_conflict(
+                    return Err(OnefoldError::concurrent_conflict(
                         &a.install_path,
-                        "installed module asset changed on disk during apply; rerun `kith install`",
+                        "installed module asset changed on disk during apply; rerun `onefold install`",
                     ));
                 }
                 if a.needs_override_backup
@@ -2026,7 +2028,7 @@ pub fn apply_install(
         for rem in &plan.asset_removals {
             let current = read_regular_optional(&rem.install_path, &env.data_dir)?;
             if current != rem.expected_bytes {
-                return Err(KithError::concurrent_conflict(
+                return Err(OnefoldError::concurrent_conflict(
                     &rem.install_path,
                     "retired module asset changed on disk during apply; refusing to drop receipt",
                 ));
@@ -2042,7 +2044,7 @@ pub fn apply_install(
                 }
                 assert_safe_target(&rem.install_path, &env.data_dir)?;
                 std::fs::remove_file(&rem.install_path)
-                    .map_err(|e| KithError::io(&rem.install_path, e))?;
+                    .map_err(|e| OnefoldError::io(&rem.install_path, e))?;
                 prune_empty_parents(&rem.install_path, &modules_root);
             }
             if rem.remove_receipt {
@@ -2063,9 +2065,9 @@ pub fn apply_install(
             if mutated {
                 let current = read_regular_optional(&t.path, &env.home_dir)?;
                 if current != t.original_bytes {
-                    return Err(KithError::concurrent_conflict(
+                    return Err(OnefoldError::concurrent_conflict(
                         &t.path,
-                        "destination file changed on disk during apply; rerun `kith install`",
+                        "destination file changed on disk during apply; rerun `onefold install`",
                     ));
                 }
                 if t.needs_override_backup
@@ -2187,7 +2189,7 @@ struct PlannedUninstallBridge {
     remove_symlink: bool,
 }
 
-pub fn uninstall(env: &KithEnv, apply: bool, force: bool) -> Result<UninstallOutcome> {
+pub fn uninstall(env: &OnefoldEnv, apply: bool, force: bool) -> Result<UninstallOutcome> {
     let run = || -> Result<UninstallOutcome> {
         let mut receipts = ReceiptStore::load(&env.receipts_path())?;
         let mut items = Vec::new();
@@ -2197,7 +2199,7 @@ pub fn uninstall(env: &KithEnv, apply: bool, force: bool) -> Result<UninstallOut
         let mut planned_targets: Vec<(String, PlannedUninstallTargetOp)> = Vec::new();
         let mut planned_assets: Vec<PlannedUninstallAsset> = Vec::new();
 
-        // Phase 1a: preflight kith-owned Antigravity bridge symlinks FIRST so we know which
+        // Phase 1a: preflight onefold-owned Antigravity bridge symlinks FIRST so we know which
         // symlinks will be cleanly removed before checking for remaining unowned links.
         for (key, rec) in &receipts.bridge_links {
             let link_path = PathBuf::from(key);
@@ -2207,7 +2209,7 @@ pub fn uninstall(env: &KithEnv, apply: bool, force: bool) -> Result<UninstallOut
                 items.push(UninstallItem {
                     path: link_path.clone(),
                     description: format!(
-                        "remove kith-created Antigravity bridge symlink (-> {})",
+                        "remove onefold-created Antigravity bridge symlink (-> {})",
                         rec.target.display()
                     ),
                     preserved_user_lines: 0,
@@ -2251,7 +2253,7 @@ pub fn uninstall(env: &KithEnv, apply: bool, force: bool) -> Result<UninstallOut
             };
             let existing_mode = read_unix_mode(&path)?;
             let text = String::from_utf8(bytes.clone()).map_err(|_| {
-                KithError::Config(format!("file is not valid UTF-8: {}", path.display()))
+                OnefoldError::Config(format!("file is not valid UTF-8: {}", path.display()))
             })?;
 
             let mut op = PlannedUninstallTargetOp::DropReceiptOnly;
@@ -2260,9 +2262,9 @@ pub fn uninstall(env: &KithEnv, apply: bool, force: bool) -> Result<UninstallOut
                 let mut needs_override_backup = false;
                 if on_disk_sha != rec.block_sha256 {
                     if !force {
-                        return Err(KithError::uninstall_conflict(
+                        return Err(OnefoldError::uninstall_conflict(
                             &path,
-                            "managed kith block was edited externally; refusing to remove without --force",
+                            "managed onefold block was edited externally; refusing to remove without --force",
                         ));
                     }
                     needs_override_backup = true;
@@ -2273,7 +2275,7 @@ pub fn uninstall(env: &KithEnv, apply: bool, force: bool) -> Result<UninstallOut
                         if rec.runtime == RuntimeKind::Antigravity && has_unowned_ag_bridge {
                             items.push(UninstallItem {
                                 path: path.clone(),
-                                description: "clear kith block and keep empty file (unowned T3 Antigravity symlink still points here)".into(),
+                                description: "clear onefold block and keep empty file (unowned T3 Antigravity symlink still points here)".into(),
                                 preserved_user_lines: 0,
                             });
                             op = PlannedUninstallTargetOp::RetainEmptyFile {
@@ -2286,7 +2288,7 @@ pub fn uninstall(env: &KithEnv, apply: bool, force: bool) -> Result<UninstallOut
                         } else {
                             items.push(UninstallItem {
                                 path: path.clone(),
-                                description: "remove file (contained only kith block)".into(),
+                                description: "remove file (contained only onefold block)".into(),
                                 preserved_user_lines: 0,
                             });
                             op = PlannedUninstallTargetOp::DeleteFile {
@@ -2304,7 +2306,7 @@ pub fn uninstall(env: &KithEnv, apply: bool, force: bool) -> Result<UninstallOut
                         items.push(UninstallItem {
                             path: path.clone(),
                             description: format!(
-                                "strip kith block, preserving {preserved_user_lines} user lines"
+                                "strip onefold block, preserving {preserved_user_lines} user lines"
                             ),
                             preserved_user_lines,
                         });
@@ -2328,7 +2330,7 @@ pub fn uninstall(env: &KithEnv, apply: bool, force: bool) -> Result<UninstallOut
                 let mut needs_override_backup = false;
                 if on_disk_sha != rec.sha256 {
                     if !force {
-                        return Err(KithError::uninstall_conflict(
+                        return Err(OnefoldError::uninstall_conflict(
                             &rec.install_path,
                             "installed module asset was edited externally; refusing to remove without --force",
                         ));
@@ -2359,7 +2361,7 @@ pub fn uninstall(env: &KithEnv, apply: bool, force: bool) -> Result<UninstallOut
         // Phase 2: apply validated mutations, re-verifying immediately before each write/delete,
         // and persist receipts incrementally.
         if apply {
-            // 2a. Remove kith-owned bridge symlinks BEFORE deleting target instruction files.
+            // 2a. Remove onefold-owned bridge symlinks BEFORE deleting target instruction files.
             for br in planned_bridges {
                 if br.remove_symlink {
                     if !validate_owned_bridge_symlink(
@@ -2367,13 +2369,13 @@ pub fn uninstall(env: &KithEnv, apply: bool, force: bool) -> Result<UninstallOut
                         &br.expected_target,
                         &br.state_dir,
                     ) {
-                        return Err(KithError::concurrent_conflict(
+                        return Err(OnefoldError::concurrent_conflict(
                             &br.link_path,
-                            "owned T3 Antigravity bridge symlink changed on disk during uninstall; rerun `kith uninstall`",
+                            "owned T3 Antigravity bridge symlink changed on disk during uninstall; rerun `onefold uninstall`",
                         ));
                     }
                     std::fs::remove_file(&br.link_path)
-                        .map_err(|e| KithError::io(&br.link_path, e))?;
+                        .map_err(|e| OnefoldError::io(&br.link_path, e))?;
                 }
                 receipts.bridge_links.remove(&br.key);
                 receipts.save(&env.receipts_path())?;
@@ -2390,9 +2392,9 @@ pub fn uninstall(env: &KithEnv, apply: bool, force: bool) -> Result<UninstallOut
                     } => {
                         let current = read_regular_optional(&path, &env.home_dir)?;
                         if current.as_deref() != Some(expected_bytes.as_slice()) {
-                            return Err(KithError::concurrent_conflict(
+                            return Err(OnefoldError::concurrent_conflict(
                                 &path,
-                                "target file changed on disk during uninstall; rerun `kith uninstall`",
+                                "target file changed on disk during uninstall; rerun `onefold uninstall`",
                             ));
                         }
                         if needs_override_backup {
@@ -2408,7 +2410,7 @@ pub fn uninstall(env: &KithEnv, apply: bool, force: bool) -> Result<UninstallOut
                             });
                         }
                         assert_safe_target(&path, &env.home_dir)?;
-                        std::fs::remove_file(&path).map_err(|e| KithError::io(&path, e))?;
+                        std::fs::remove_file(&path).map_err(|e| OnefoldError::io(&path, e))?;
                     }
                     PlannedUninstallTargetOp::RetainEmptyFile {
                         runtime,
@@ -2419,9 +2421,9 @@ pub fn uninstall(env: &KithEnv, apply: bool, force: bool) -> Result<UninstallOut
                     } => {
                         let current = read_regular_optional(&path, &env.home_dir)?;
                         if current.as_deref() != Some(expected_bytes.as_slice()) {
-                            return Err(KithError::concurrent_conflict(
+                            return Err(OnefoldError::concurrent_conflict(
                                 &path,
-                                "target file changed on disk during uninstall; rerun `kith uninstall`",
+                                "target file changed on disk during uninstall; rerun `onefold uninstall`",
                             ));
                         }
                         if needs_override_backup {
@@ -2449,9 +2451,9 @@ pub fn uninstall(env: &KithEnv, apply: bool, force: bool) -> Result<UninstallOut
                     } => {
                         let current = read_regular_optional(&path, &env.home_dir)?;
                         if current.as_deref() != Some(expected_bytes.as_slice()) {
-                            return Err(KithError::concurrent_conflict(
+                            return Err(OnefoldError::concurrent_conflict(
                                 &path,
-                                "target file changed on disk during uninstall; rerun `kith uninstall`",
+                                "target file changed on disk during uninstall; rerun `onefold uninstall`",
                             ));
                         }
                         if needs_override_backup {
@@ -2487,9 +2489,9 @@ pub fn uninstall(env: &KithEnv, apply: bool, force: bool) -> Result<UninstallOut
                 {
                     let current = read_regular_optional(&path, &env.data_dir)?;
                     if current.as_deref() != Some(expected_bytes.as_slice()) {
-                        return Err(KithError::concurrent_conflict(
+                        return Err(OnefoldError::concurrent_conflict(
                             &path,
-                            "installed module asset changed on disk during uninstall; rerun `kith uninstall`",
+                            "installed module asset changed on disk during uninstall; rerun `onefold uninstall`",
                         ));
                     }
                     if needs_override_backup {
@@ -2505,7 +2507,7 @@ pub fn uninstall(env: &KithEnv, apply: bool, force: bool) -> Result<UninstallOut
                         });
                     }
                     assert_safe_target(&path, &env.data_dir)?;
-                    std::fs::remove_file(&path).map_err(|e| KithError::io(&path, e))?;
+                    std::fs::remove_file(&path).map_err(|e| OnefoldError::io(&path, e))?;
                     prune_empty_parents(&path, &modules_root);
                 }
                 receipts.assets.remove(&asset.key);
@@ -2546,8 +2548,8 @@ fn validate_owned_bridge_symlink(
     std::fs::read_link(link_path).is_ok_and(|target| target == expected_target)
 }
 
-fn resolve_uninstall_t3_state_dir(env: &KithEnv) -> PathBuf {
-    let manifest_path = env.config_dir.join("kith.toml");
+fn resolve_uninstall_t3_state_dir(env: &OnefoldEnv) -> PathBuf {
+    let manifest_path = env.config_dir.join("onefold.toml");
     if manifest_path.exists()
         && let Ok(loaded) = LoadedConfig::load(env, &[])
     {
@@ -2566,7 +2568,7 @@ fn bridge_profile_label(link_path: &Path) -> String {
 }
 
 fn has_unowned_antigravity_bridge(
-    env: &KithEnv,
+    env: &OnefoldEnv,
     state_dir: &Path,
     removing_links: &BTreeSet<PathBuf>,
 ) -> bool {

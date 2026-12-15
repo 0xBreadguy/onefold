@@ -1,20 +1,20 @@
 use std::path::{Path, PathBuf};
 
-use crate::error::{KithError, Result};
+use crate::error::{OnefoldError, Result};
 
-/// Resolved filesystem roots for a `kith` invocation.
+/// Resolved filesystem roots for a `onefold` invocation.
 ///
 /// Keeping all roots explicit lets CLI flags, environment variables, and
 /// integration tests run hermetically without touching the host's real `$HOME`.
 #[derive(Debug, Clone)]
-pub struct KithEnv {
+pub struct OnefoldEnv {
     pub home_dir: PathBuf,
     pub config_dir: PathBuf,
     pub data_dir: PathBuf,
     pub t3_state_dir: PathBuf,
 }
 
-impl KithEnv {
+impl OnefoldEnv {
     pub fn resolve(
         home_override: Option<&Path>,
         config_override: Option<&Path>,
@@ -23,60 +23,60 @@ impl KithEnv {
     ) -> Result<Self> {
         let home_dir = if let Some(p) = home_override {
             p.to_path_buf()
-        } else if let Ok(v) = std::env::var("KITH_HOME") {
+        } else if let Ok(v) = std::env::var("ONEFOLD_HOME") {
             PathBuf::from(v)
         } else {
             dirs::home_dir()
-                .ok_or_else(|| KithError::Config("could not determine home directory".into()))?
+                .ok_or_else(|| OnefoldError::Config("could not determine home directory".into()))?
         };
 
         let config_dir = if let Some(p) = config_override {
             expand_tilde(p, &home_dir)
-        } else if let Ok(v) = std::env::var("KITH_CONFIG_DIR") {
+        } else if let Ok(v) = std::env::var("ONEFOLD_CONFIG_DIR") {
             expand_tilde(Path::new(&v), &home_dir)
         } else {
-            // Keep `~/.config/kith` consistent across Linux & macOS; on Windows use
-            // `%APPDATA%\kith` only when no explicit home override is supplied.
+            // Keep `~/.config/onefold` consistent across Linux & macOS; on Windows use
+            // `%APPDATA%\onefold` only when no explicit home override is supplied.
             #[cfg(windows)]
             {
-                if home_override.is_none() && std::env::var_os("KITH_HOME").is_none() {
+                if home_override.is_none() && std::env::var_os("ONEFOLD_HOME").is_none() {
                     dirs::config_dir()
-                        .map(|d| d.join("kith"))
-                        .unwrap_or_else(|| home_dir.join(".config").join("kith"))
+                        .map(|d| d.join("onefold"))
+                        .unwrap_or_else(|| home_dir.join(".config").join("onefold"))
                 } else {
-                    home_dir.join(".config").join("kith")
+                    home_dir.join(".config").join("onefold")
                 }
             }
             #[cfg(not(windows))]
             {
-                home_dir.join(".config").join("kith")
+                home_dir.join(".config").join("onefold")
             }
         };
 
         let data_dir = if let Some(p) = data_override {
             expand_tilde(p, &home_dir)
-        } else if let Ok(v) = std::env::var("KITH_DATA_DIR") {
+        } else if let Ok(v) = std::env::var("ONEFOLD_DATA_DIR") {
             expand_tilde(Path::new(&v), &home_dir)
         } else {
             #[cfg(windows)]
             {
-                if home_override.is_none() && std::env::var_os("KITH_HOME").is_none() {
+                if home_override.is_none() && std::env::var_os("ONEFOLD_HOME").is_none() {
                     dirs::data_local_dir()
-                        .map(|d| d.join("kith"))
-                        .unwrap_or_else(|| home_dir.join(".local").join("share").join("kith"))
+                        .map(|d| d.join("onefold"))
+                        .unwrap_or_else(|| home_dir.join(".local").join("share").join("onefold"))
                 } else {
-                    home_dir.join(".local").join("share").join("kith")
+                    home_dir.join(".local").join("share").join("onefold")
                 }
             }
             #[cfg(not(windows))]
             {
-                home_dir.join(".local").join("share").join("kith")
+                home_dir.join(".local").join("share").join("onefold")
             }
         };
 
         let t3_state_dir = if let Some(p) = t3_state_override {
             expand_tilde(p, &home_dir)
-        } else if let Ok(v) = std::env::var("KITH_T3_STATE_DIR") {
+        } else if let Ok(v) = std::env::var("ONEFOLD_T3_STATE_DIR") {
             expand_tilde(Path::new(&v), &home_dir)
         } else {
             home_dir.join(".t3").join("userdata")

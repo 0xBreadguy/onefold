@@ -8,8 +8,8 @@ use crate::config::{
     ANTIGRAVITY_RULE_BYTE_LIMIT, LoadedConfig, RuntimeKind, validate_module_id,
     validate_portable_path_component,
 };
-use crate::env::KithEnv;
-use crate::error::{KithError, Result};
+use crate::env::OnefoldEnv;
+use crate::error::{OnefoldError, Result};
 use crate::frontmatter::parse_module_markdown;
 use crate::fs_safe::{
     MAX_CONFIG_FILE_BYTES, read_bounded_bytes, read_bounded_string, read_regular_optional,
@@ -17,8 +17,8 @@ use crate::fs_safe::{
 use crate::markers::{extract_block, splice_block};
 use crate::targets::{SkippedRuntime, TargetPlan};
 
-pub const MARKER_BEGIN: &str = "<!-- kith:begin -->";
-pub const MARKER_END: &str = "<!-- kith:end -->";
+pub const MARKER_BEGIN: &str = "<!-- onefold:begin -->";
+pub const MARKER_END: &str = "<!-- onefold:end -->";
 const MAX_REF_DEPTH: usize = 16;
 const MAX_REF_FILES: usize = 256;
 const MAX_REF_FILE_BYTES: u64 = 16 * 1024 * 1024;
@@ -152,7 +152,7 @@ pub struct ExplainReport {
     pub report_schema: u32,
     pub command: String,
     pub mode: String,
-    pub kith_version: String,
+    pub onefold_version: String,
     pub os: String,
     pub ok: bool,
     pub config_dir: PathBuf,
@@ -173,7 +173,7 @@ pub struct RenderBlockReport {
     pub report_schema: u32,
     pub command: String,
     pub mode: String,
-    pub kith_version: String,
+    pub onefold_version: String,
     pub os: String,
     pub ok: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -208,7 +208,7 @@ pub struct RenderedBundle {
     pub blocks_by_runtime: BTreeMap<RuntimeKind, RenderedBlock>,
     /// Full local input hash (manifest + optional host.toml + all layers + modules/refs).
     pub input_sha256: String,
-    /// Cross-OS deterministic hash of the synced base layer only (kith.toml + base core/modules).
+    /// Cross-OS deterministic hash of the synced base layer only (onefold.toml + base core/modules).
     pub base_input_sha256: String,
     /// Per-layer deterministic content hashes (label -> sha256) for cross-host auditing.
     pub layers: Vec<LayerDigest>,
@@ -224,7 +224,11 @@ impl RenderedBundle {
             .expect("enabled runtime always has a rendered block")
     }
 
-    pub fn budget_rows(&self, env: &KithEnv, filter: Option<RuntimeKind>) -> Vec<RuntimeBudgetRow> {
+    pub fn budget_rows(
+        &self,
+        env: &OnefoldEnv,
+        filter: Option<RuntimeKind>,
+    ) -> Vec<RuntimeBudgetRow> {
         let mut rows = Vec::new();
         for (&rt, blk) in &self.blocks_by_runtime {
             if filter.is_some() && filter != Some(rt) {
@@ -262,7 +266,7 @@ impl RenderedBundle {
 
     pub fn explain_report(
         &self,
-        env: &KithEnv,
+        env: &OnefoldEnv,
         target_plan: &TargetPlan,
         runtime_filter: Option<RuntimeKind>,
     ) -> ExplainReport {
@@ -292,7 +296,7 @@ impl RenderedBundle {
             report_schema: 1,
             command: "render".to_string(),
             mode: "explain".to_string(),
-            kith_version: env!("CARGO_PKG_VERSION").to_string(),
+            onefold_version: env!("CARGO_PKG_VERSION").to_string(),
             os: std::env::consts::OS.to_string(),
             ok: true,
             config_dir: env.config_dir.clone(),
@@ -342,14 +346,18 @@ impl RenderedBundle {
         }
     }
 
-    pub fn block_report(&self, env: &KithEnv, runtime: Option<RuntimeKind>) -> RenderBlockReport {
+    pub fn block_report(
+        &self,
+        env: &OnefoldEnv,
+        runtime: Option<RuntimeKind>,
+    ) -> RenderBlockReport {
         if let Some(rt) = runtime {
             let blk = self.block_for(rt);
             RenderBlockReport {
                 report_schema: 1,
                 command: "render".to_string(),
                 mode: "block".to_string(),
-                kith_version: env!("CARGO_PKG_VERSION").to_string(),
+                onefold_version: env!("CARGO_PKG_VERSION").to_string(),
                 os: std::env::consts::OS.to_string(),
                 ok: true,
                 runtime: Some(rt),
@@ -369,7 +377,7 @@ impl RenderedBundle {
                 report_schema: 1,
                 command: "render".to_string(),
                 mode: "block".to_string(),
-                kith_version: env!("CARGO_PKG_VERSION").to_string(),
+                onefold_version: env!("CARGO_PKG_VERSION").to_string(),
                 os: std::env::consts::OS.to_string(),
                 ok: true,
                 runtime: None,
@@ -389,12 +397,12 @@ impl RenderedBundle {
 
     pub fn format_explain(
         &self,
-        env: &KithEnv,
+        env: &OnefoldEnv,
         target_plan: &TargetPlan,
         runtime_filter: Option<RuntimeKind>,
     ) -> String {
         let mut out = String::new();
-        out.push_str("kith context budget & provenance\n");
+        out.push_str("onefold context budget & provenance\n");
         out.push_str(&format!("  layers: {}\n", self.layer_labels.join(" -> ")));
         if let Some(ref host_path) = self.host_config_path {
             out.push_str(&format!("  host override: {}\n", host_path.display()));
@@ -504,7 +512,7 @@ impl RenderedBundle {
     }
 }
 
-pub fn render_bundle(env: &KithEnv, loaded: &LoadedConfig) -> Result<RenderedBundle> {
+pub fn render_bundle(env: &OnefoldEnv, loaded: &LoadedConfig) -> Result<RenderedBundle> {
     let mut layers: Vec<(String, PathBuf, bool)> =
         vec![("base".to_string(), loaded.base_dir.clone(), false)];
     for ov in &loaded.overlays {
@@ -583,7 +591,7 @@ pub fn render_bundle(env: &KithEnv, loaded: &LoadedConfig) -> Result<RenderedBun
                 && prev_id != &module.id
             {
                 let prev = &module_map[prev_id];
-                return Err(KithError::Overlay(format!(
+                return Err(OnefoldError::Overlay(format!(
                     "case-colliding module '{}' in layer '{}' ({}) conflicts with '{}' in layer '{}' ({}); use matching casing so installs stay portable across macOS and Windows",
                     module.id,
                     label,
@@ -597,7 +605,7 @@ pub fn render_bundle(env: &KithEnv, loaded: &LoadedConfig) -> Result<RenderedBun
             if let Some(existing) = module_map.get(&module.id)
                 && !*allow_override
             {
-                return Err(KithError::Overlay(format!(
+                return Err(OnefoldError::Overlay(format!(
                     "duplicate module '{}' in layer '{}' ({}) conflicts with layer '{}' ({}); set `allow_override = true` on this overlay to replace the whole module intentionally",
                     module.id,
                     label,
@@ -618,7 +626,7 @@ pub fn render_bundle(env: &KithEnv, loaded: &LoadedConfig) -> Result<RenderedBun
     }
 
     if core_fragments.is_empty() && module_map.is_empty() {
-        return Err(KithError::Config(format!(
+        return Err(OnefoldError::Config(format!(
             "no content found in {} (expected core.md or modules/)",
             loaded.base_dir.display()
         )));
@@ -754,7 +762,7 @@ fn read_optional_core(root: &Path, layer_label: &str) -> Result<Option<CoreFragm
     }
     ensure_inside_root(&path, root)?;
     if !path.is_file() {
-        return Err(KithError::Config(format!(
+        return Err(OnefoldError::Config(format!(
             "expected regular file at {}",
             path.display()
         )));
@@ -763,8 +771,8 @@ fn read_optional_core(root: &Path, layer_label: &str) -> Result<Option<CoreFragm
     let content = normalize_markdown(&raw);
     assert_no_conflict_markers(&content, &path)?;
     if content.contains(MARKER_BEGIN) || content.contains(MARKER_END) {
-        return Err(KithError::Config(format!(
-            "source file {} must not contain kith markers ({MARKER_BEGIN} / {MARKER_END})",
+        return Err(OnefoldError::Config(format!(
+            "source file {} must not contain onefold markers ({MARKER_BEGIN} / {MARKER_END})",
             path.display()
         )));
     }
@@ -787,15 +795,15 @@ fn collect_layer_modules(
     }
     ensure_inside_root(&dir, root)?;
     if !dir.is_dir() {
-        return Err(KithError::Config(format!(
+        return Err(OnefoldError::Config(format!(
             "expected directory at {}",
             dir.display()
         )));
     }
 
     let mut entries = Vec::new();
-    for entry in std::fs::read_dir(&dir).map_err(|e| KithError::io(&dir, e))? {
-        let entry = entry.map_err(|e| KithError::io(&dir, e))?;
+    for entry in std::fs::read_dir(&dir).map_err(|e| OnefoldError::io(&dir, e))? {
+        let entry = entry.map_err(|e| OnefoldError::io(&dir, e))?;
         entries.push(entry.path());
     }
     entries.sort();
@@ -810,7 +818,7 @@ fn collect_layer_modules(
                 continue;
             }
             let stem = path.file_stem().and_then(|s| s.to_str()).ok_or_else(|| {
-                KithError::Config(format!("invalid UTF-8 filename: {}", path.display()))
+                OnefoldError::Config(format!("invalid UTF-8 filename: {}", path.display()))
             })?;
             validate_module_id(stem)?;
             let folded = stem.to_ascii_lowercase();
@@ -824,7 +832,7 @@ fn collect_layer_modules(
                         "case-colliding module '{stem}' (conflicts with '{prev_id}' on case-insensitive filesystems)"
                     )
                 };
-                return Err(KithError::Config(format!(
+                return Err(OnefoldError::Config(format!(
                     "{kind} in {}: both {} and {} exist",
                     layer_label,
                     prev_path.display(),
@@ -836,9 +844,9 @@ fn collect_layer_modules(
             let normalized = normalize_markdown(&raw);
             assert_no_conflict_markers(&normalized, &path)?;
             let parsed = parse_module_markdown(&normalized, &path)?;
-            assert_no_kith_markers(&parsed.frontmatter.when, &path, "frontmatter `when`")?;
+            assert_no_onefold_markers(&parsed.frontmatter.when, &path, "frontmatter `when`")?;
             if let Some(ref axiom) = parsed.frontmatter.inline {
-                assert_no_kith_markers(axiom, &path, "frontmatter `inline`")?;
+                assert_no_onefold_markers(axiom, &path, "frontmatter `inline`")?;
             }
             warnings.extend(parsed.warnings);
             let install_path = modules_install_root.join(format!("{stem}.md"));
@@ -860,7 +868,7 @@ fn collect_layer_modules(
             });
         } else if path.is_dir() {
             let id = path.file_name().and_then(|n| n.to_str()).ok_or_else(|| {
-                KithError::Config(format!("invalid UTF-8 folder name: {}", path.display()))
+                OnefoldError::Config(format!("invalid UTF-8 folder name: {}", path.display()))
             })?;
             validate_module_id(id)?;
             let folded = id.to_ascii_lowercase();
@@ -874,7 +882,7 @@ fn collect_layer_modules(
                         "case-colliding module '{id}' (conflicts with '{prev_id}' on case-insensitive filesystems)"
                     )
                 };
-                return Err(KithError::Config(format!(
+                return Err(OnefoldError::Config(format!(
                     "{kind} in {}: both {} and {} exist",
                     layer_label,
                     prev_path.display(),
@@ -884,7 +892,7 @@ fn collect_layer_modules(
 
             let module_file = path.join("module.md");
             if !module_file.is_file() {
-                return Err(KithError::Config(format!(
+                return Err(OnefoldError::Config(format!(
                     "folder module '{}' is missing {}",
                     id,
                     module_file.display()
@@ -896,9 +904,13 @@ fn collect_layer_modules(
             let normalized = normalize_markdown(&raw);
             assert_no_conflict_markers(&normalized, &module_file)?;
             let parsed = parse_module_markdown(&normalized, &module_file)?;
-            assert_no_kith_markers(&parsed.frontmatter.when, &module_file, "frontmatter `when`")?;
+            assert_no_onefold_markers(
+                &parsed.frontmatter.when,
+                &module_file,
+                "frontmatter `when`",
+            )?;
             if let Some(ref axiom) = parsed.frontmatter.inline {
-                assert_no_kith_markers(axiom, &module_file, "frontmatter `inline`")?;
+                assert_no_onefold_markers(axiom, &module_file, "frontmatter `inline`")?;
             }
             warnings.extend(parsed.warnings);
             let module_install_dir = modules_install_root.join(id);
@@ -910,7 +922,7 @@ fn collect_layer_modules(
             let references = if refs_src_dir.exists() {
                 ensure_inside_root(&refs_src_dir, root)?;
                 if !refs_src_dir.is_dir() {
-                    return Err(KithError::Config(format!(
+                    return Err(OnefoldError::Config(format!(
                         "expected directory at {}",
                         refs_src_dir.display()
                     )));
@@ -964,7 +976,7 @@ impl ReferenceWalkState {
         let mut visited_dirs = BTreeSet::new();
         let canon = root_dir
             .canonicalize()
-            .map_err(|e| KithError::io(root_dir, e))?;
+            .map_err(|e| OnefoldError::io(root_dir, e))?;
         visited_dirs.insert(canon);
         Ok(Self {
             visited_dirs,
@@ -987,14 +999,14 @@ fn collect_references(
     state: &mut ReferenceWalkState,
 ) -> Result<Vec<ResolvedReference>> {
     if depth > MAX_REF_DEPTH {
-        return Err(KithError::Config(format!(
+        return Err(OnefoldError::Config(format!(
             "references directory {} exceeds maximum nesting depth ({MAX_REF_DEPTH})",
             current_dir.display()
         )));
     }
     let mut entries = Vec::new();
-    for entry in std::fs::read_dir(current_dir).map_err(|e| KithError::io(current_dir, e))? {
-        let entry = entry.map_err(|e| KithError::io(current_dir, e))?;
+    for entry in std::fs::read_dir(current_dir).map_err(|e| OnefoldError::io(current_dir, e))? {
+        let entry = entry.map_err(|e| OnefoldError::io(current_dir, e))?;
         entries.push(entry.path());
     }
     entries.sort();
@@ -1003,9 +1015,11 @@ fn collect_references(
     for path in entries {
         ensure_inside_root(&path, trusted_layer_root)?;
         if path.is_dir() {
-            let canon = path.canonicalize().map_err(|e| KithError::io(&path, e))?;
+            let canon = path
+                .canonicalize()
+                .map_err(|e| OnefoldError::io(&path, e))?;
             if !state.visited_dirs.insert(canon) {
-                return Err(KithError::UnsafePath(format!(
+                return Err(OnefoldError::UnsafePath(format!(
                     "directory symlink cycle detected at {}",
                     path.display()
                 )));
@@ -1022,14 +1036,14 @@ fn collect_references(
         } else if path.is_file() {
             state.file_count += 1;
             if state.file_count > MAX_REF_FILES {
-                return Err(KithError::Config(format!(
+                return Err(OnefoldError::Config(format!(
                     "module references under {} exceed maximum file count ({MAX_REF_FILES})",
                     base_refs_dir.display()
                 )));
             }
-            let meta = std::fs::metadata(&path).map_err(|e| KithError::io(&path, e))?;
+            let meta = std::fs::metadata(&path).map_err(|e| OnefoldError::io(&path, e))?;
             if meta.len() > MAX_REF_FILE_BYTES {
-                return Err(KithError::Config(format!(
+                return Err(OnefoldError::Config(format!(
                     "reference file {} ({} bytes) exceeds maximum single-file size ({MAX_REF_FILE_BYTES} bytes)",
                     path.display(),
                     meta.len()
@@ -1037,19 +1051,19 @@ fn collect_references(
             }
             state.total_bytes = state.total_bytes.saturating_add(meta.len());
             if state.total_bytes > MAX_REF_TOTAL_BYTES {
-                return Err(KithError::Config(format!(
+                return Err(OnefoldError::Config(format!(
                     "module references under {} exceed maximum cumulative size ({MAX_REF_TOTAL_BYTES} bytes)",
                     base_refs_dir.display()
                 )));
             }
 
             let rel = path.strip_prefix(base_refs_dir).map_err(|_| {
-                KithError::UnsafePath(format!("reference escapes {}", base_refs_dir.display()))
+                OnefoldError::UnsafePath(format!("reference escapes {}", base_refs_dir.display()))
             })?;
             let mut parts = Vec::new();
             for comp in rel.components() {
                 let Some(s) = comp.as_os_str().to_str() else {
-                    return Err(KithError::Config(format!(
+                    return Err(OnefoldError::Config(format!(
                         "reference path {} contains non-UTF-8 filename component",
                         path.display()
                     )));
@@ -1074,7 +1088,7 @@ fn collect_references(
                         base_refs_dir.display()
                     )
                 };
-                return Err(KithError::Config(msg));
+                return Err(OnefoldError::Config(msg));
             }
             let install_path = install_refs_root.join(rel);
             let raw_bytes = read_bounded_bytes(&path, MAX_REF_FILE_BYTES)?;
@@ -1182,10 +1196,10 @@ fn measure_projected_target(
     }
 }
 
-fn assert_no_kith_markers(text: &str, path: &Path, context: &str) -> Result<()> {
+fn assert_no_onefold_markers(text: &str, path: &Path, context: &str) -> Result<()> {
     if text.contains(MARKER_BEGIN) || text.contains(MARKER_END) {
-        return Err(KithError::Config(format!(
-            "source file {} ({context}) must not contain reserved kith markers ({MARKER_BEGIN} / {MARKER_END})",
+        return Err(OnefoldError::Config(format!(
+            "source file {} ({context}) must not contain reserved onefold markers ({MARKER_BEGIN} / {MARKER_END})",
             path.display()
         )));
     }
@@ -1193,9 +1207,9 @@ fn assert_no_kith_markers(text: &str, path: &Path, context: &str) -> Result<()> 
 }
 
 fn ensure_inside_root(path: &Path, canonical_root: &Path) -> Result<()> {
-    let resolved = path.canonicalize().map_err(|e| KithError::io(path, e))?;
+    let resolved = path.canonicalize().map_err(|e| OnefoldError::io(path, e))?;
     if !resolved.starts_with(canonical_root) {
-        return Err(KithError::UnsafePath(format!(
+        return Err(OnefoldError::UnsafePath(format!(
             "source path {} escapes trusted layer root {}",
             path.display(),
             canonical_root.display()
@@ -1239,8 +1253,8 @@ fn assert_no_conflict_markers(text: &str, path: &Path) -> Result<()> {
             || line == ">>>>>>>"
             || line.starts_with(">>>>>>> ")
         {
-            return Err(KithError::Config(format!(
-                "source file {}:{} contains an unresolved Git merge-conflict marker; resolve conflicts before running kith",
+            return Err(OnefoldError::Config(format!(
+                "source file {}:{} contains an unresolved Git merge-conflict marker; resolve conflicts before running onefold",
                 path.display(),
                 idx + 1
             )));

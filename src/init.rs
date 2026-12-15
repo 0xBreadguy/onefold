@@ -3,8 +3,8 @@ use std::path::PathBuf;
 use serde::Serialize;
 
 use crate::config::RuntimeKind;
-use crate::env::KithEnv;
-use crate::error::{KithError, Result};
+use crate::env::OnefoldEnv;
+use crate::error::{OnefoldError, Result};
 use crate::fs_safe::{
     assert_safe_target, atomic_write, read_regular_optional, save_first_touch_backup,
     with_writer_lock,
@@ -30,7 +30,7 @@ pub struct DiscoveredInstructionFile {
     pub path: PathBuf,
     pub bytes: usize,
     pub lines: usize,
-    pub has_kith_block: bool,
+    pub has_onefold_block: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -43,7 +43,7 @@ pub struct ImportedSource {
 pub struct InitReport {
     pub report_schema: u32,
     pub command: String,
-    pub kith_version: String,
+    pub onefold_version: String,
     pub os: String,
     pub ok: bool,
     pub config_dir: PathBuf,
@@ -63,7 +63,7 @@ impl InitReport {
     pub fn format_summary(&self) -> String {
         let mut out = String::new();
         out.push_str(&format!(
-            "Initialized kith config at {}\n",
+            "Initialized onefold config at {}\n",
             self.config_dir.display()
         ));
 
@@ -86,10 +86,10 @@ impl InitReport {
             out.push_str("  (none found)\n");
         } else {
             for f in &self.discovered_files {
-                let block_note = if f.has_kith_block {
-                    " [contains kith block]"
+                let block_note = if f.has_onefold_block {
+                    " [contains onefold block]"
                 } else {
-                    " [preserved outside kith block on install]"
+                    " [preserved outside onefold block on install]"
                 };
                 out.push_str(&format!(
                     "  - {:<12} {} ({} lines, {} B){}\n",
@@ -110,14 +110,14 @@ impl InitReport {
                 self.core_path.display()
             ));
             out.push_str(
-                "Original runtime file was not modified — after `kith install --apply`, trim the unmanaged copy in that file if you don't want it loaded twice.\n",
+                "Original runtime file was not modified — after `onefold install --apply`, trim the unmanaged copy in that file if you don't want it loaded twice.\n",
             );
         } else if !self.discovered_files.is_empty() {
             out.push_str(
-                "\nTip: Your existing files stay untouched outside `<!-- kith:begin --> ... <!-- kith:end -->`.\n",
+                "\nTip: Your existing files stay untouched outside `<!-- onefold:begin --> ... <!-- onefold:end -->`.\n",
             );
             out.push_str(
-                "     To consolidate an existing file into `~/.config/kith/core.md`, rerun with `--import <runtime> --force`.\n",
+                "     To consolidate an existing file into `~/.config/onefold/core.md`, rerun with `--import <runtime> --force`.\n",
             );
         }
 
@@ -130,30 +130,32 @@ impl InitReport {
             ));
             if self.antigravity_homes_unlinked > 0 && !self.link_antigravity_enabled {
                 out.push_str(
-                    "  Run `kith t3 link-antigravity --apply` after install (or set `link_antigravity = true` in kith.toml).\n",
+                    "  Run `onefold t3 link-antigravity --apply` after install (or set `link_antigravity = true` in onefold.toml).\n",
                 );
             }
         }
 
         out.push_str("\nNext steps:\n");
-        out.push_str("  1. Inspect your context budget:   kith render --explain\n");
+        out.push_str("  1. Inspect your context budget:   onefold render --explain\n");
         out.push_str(
-            "  2. Test module triggers:          kith why --runtime claude \"restyle the settings UI layout\"\n",
+            "  2. Test module triggers:          onefold why --runtime claude \"restyle the settings UI layout\"\n",
         );
-        out.push_str("  3. Preview changes (zero edits):  kith install\n");
-        out.push_str("  4. Apply atomically with backups: kith install --apply\n");
+        out.push_str("  3. Preview changes (zero edits):  onefold install\n");
+        out.push_str("  4. Apply atomically with backups: onefold install --apply\n");
         if self.antigravity_homes_unlinked > 0 && !self.link_antigravity_enabled {
-            out.push_str("  5. Link T3 Antigravity homes:     kith t3 link-antigravity --apply\n");
-            out.push_str("  6. Verify live state:             kith doctor\n");
+            out.push_str(
+                "  5. Link T3 Antigravity homes:     onefold t3 link-antigravity --apply\n",
+            );
+            out.push_str("  6. Verify live state:             onefold doctor\n");
         } else {
-            out.push_str("  5. Verify live state:             kith doctor\n");
+            out.push_str("  5. Verify live state:             onefold doctor\n");
         }
         out
     }
 }
 
 pub fn run_init(
-    env: &KithEnv,
+    env: &OnefoldEnv,
     include_examples: bool,
     import_runtime: Option<RuntimeKind>,
     link_antigravity: bool,
@@ -171,7 +173,7 @@ pub fn run_init(
 }
 
 fn run_init_locked(
-    env: &KithEnv,
+    env: &OnefoldEnv,
     include_examples: bool,
     import_runtime: Option<RuntimeKind>,
     link_antigravity: bool,
@@ -182,7 +184,7 @@ fn run_init_locked(
     } else if let Ok(meta) = std::fs::symlink_metadata(&env.config_dir)
         && meta.file_type().is_symlink()
     {
-        return Err(KithError::UnsafePath(format!(
+        return Err(OnefoldError::UnsafePath(format!(
             "refusing symlink config root: {}",
             env.config_dir.display()
         )));
@@ -190,7 +192,7 @@ fn run_init_locked(
 
     let starter = build_starter(RuntimeKind::ALL, link_antigravity, include_examples);
 
-    let manifest_path = env.config_dir.join("kith.toml");
+    let manifest_path = env.config_dir.join("onefold.toml");
     let core_path = env.config_dir.join("core.md");
     let modules_dir = env.config_dir.join("modules");
     let gitattributes_path = env.config_dir.join(".gitattributes");
@@ -206,13 +208,13 @@ fn run_init_locked(
 
     if !force {
         if std::fs::symlink_metadata(&manifest_path).is_ok() {
-            return Err(KithError::Config(format!(
+            return Err(OnefoldError::Config(format!(
                 "config already exists at {} (pass --force to re-initialize; existing files will be backed up first)",
                 manifest_path.display()
             )));
         }
         if std::fs::symlink_metadata(&core_path).is_ok() {
-            return Err(KithError::Config(format!(
+            return Err(OnefoldError::Config(format!(
                 "core.md already exists at {} (pass --force to overwrite; existing files will be backed up first)",
                 core_path.display()
             )));
@@ -220,7 +222,7 @@ fn run_init_locked(
         for (rel, _) in &starter.example_files {
             let dest = env.config_dir.join(rel);
             if std::fs::symlink_metadata(&dest).is_ok() {
-                return Err(KithError::Config(format!(
+                return Err(OnefoldError::Config(format!(
                     "starter example destination already exists at {} (pass --force to overwrite; existing files will be backed up first)",
                     dest.display()
                 )));
@@ -235,13 +237,13 @@ fn run_init_locked(
     if let Some(rt) = import_runtime {
         let src_path = rt.default_instruction_path(&env.home_dir);
         let Some(raw_bytes) = read_regular_optional(&src_path, &env.home_dir)? else {
-            return Err(KithError::Config(format!(
+            return Err(OnefoldError::Config(format!(
                 "cannot --import {rt}: file does not exist at {}",
                 src_path.display()
             )));
         };
         let raw = String::from_utf8(raw_bytes).map_err(|_| {
-            KithError::Config(format!(
+            OnefoldError::Config(format!(
                 "cannot --import {rt}: {} is not valid UTF-8",
                 src_path.display()
             ))
@@ -252,8 +254,8 @@ fn run_init_locked(
             RemoveOutcome::Rewrite { new_content, .. } => normalize_markdown(&new_content),
         };
         if cleaned.trim().is_empty() {
-            return Err(KithError::Config(format!(
-                "cannot --import {rt}: {} contains no content outside kith markers",
+            return Err(OnefoldError::Config(format!(
+                "cannot --import {rt}: {} contains no content outside onefold markers",
                 src_path.display()
             )));
         }
@@ -265,15 +267,15 @@ fn run_init_locked(
         if let Some(existing) = read_regular_optional(&manifest_path, &env.config_dir)? {
             backed_up_files.push(save_first_touch_backup(
                 &env.backups_dir(),
-                "kith",
-                "kith.toml",
+                "onefold",
+                "onefold.toml",
                 &existing,
             )?);
         }
         if let Some(existing_core) = read_regular_optional(&core_path, &env.config_dir)? {
             backed_up_files.push(save_first_touch_backup(
                 &env.backups_dir(),
-                "kith",
+                "onefold",
                 "core.md",
                 &existing_core,
             )?);
@@ -284,7 +286,7 @@ fn run_init_locked(
                 let slug_name = rel.replace('/', "_");
                 backed_up_files.push(save_first_touch_backup(
                     &env.backups_dir(),
-                    "kith",
+                    "onefold",
                     &slug_name,
                     &existing,
                 )?);
@@ -303,7 +305,7 @@ fn run_init_locked(
     atomic_write(&core_path, core_content.as_bytes(), 0o600)?;
 
     assert_safe_target(&modules_dir, &env.config_dir)?;
-    std::fs::create_dir_all(&modules_dir).map_err(|e| KithError::io(&modules_dir, e))?;
+    std::fs::create_dir_all(&modules_dir).map_err(|e| OnefoldError::io(&modules_dir, e))?;
 
     // Write a portable `.gitattributes` if absent so cross-OS Git clones preserve LF
     // line endings for Markdown/TOML and never mangle binary visual references.
@@ -329,7 +331,7 @@ fn run_init_locked(
     Ok(InitReport {
         report_schema: 1,
         command: "init".to_string(),
-        kith_version: env!("CARGO_PKG_VERSION").to_string(),
+        onefold_version: env!("CARGO_PKG_VERSION").to_string(),
         os: std::env::consts::OS.to_string(),
         ok: true,
         config_dir: env.config_dir.clone(),
@@ -345,20 +347,20 @@ fn run_init_locked(
     })
 }
 
-pub fn scan_existing_runtime_files(env: &KithEnv) -> Vec<DiscoveredInstructionFile> {
+pub fn scan_existing_runtime_files(env: &OnefoldEnv) -> Vec<DiscoveredInstructionFile> {
     let mut found = Vec::new();
     for &rt in RuntimeKind::ALL {
         let path = rt.default_instruction_path(&env.home_dir);
         if let Ok(Some(bytes)) = read_regular_optional(&path, &env.home_dir)
             && let Ok(text) = String::from_utf8(bytes)
         {
-            let has_kith_block = extract_block(&text, &path).ok().flatten().is_some();
+            let has_onefold_block = extract_block(&text, &path).ok().flatten().is_some();
             found.push(DiscoveredInstructionFile {
                 runtime: rt,
                 path,
                 bytes: text.len(),
                 lines: text.lines().count(),
-                has_kith_block,
+                has_onefold_block,
             });
         }
     }

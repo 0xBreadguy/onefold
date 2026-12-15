@@ -7,38 +7,38 @@ use std::process::ExitCode;
 use clap::{Args, Parser, Subcommand};
 use serde::Serialize;
 
-use kith::config::{LoadedConfig, RuntimeKind};
-use kith::doctor::{DoctorErrorReport, run_doctor};
-use kith::env::KithEnv;
-use kith::error::{CommandErrorDetail, CommandErrorReport, KithError};
-use kith::fs_safe::with_writer_lock;
-use kith::init::run_init;
-use kith::install::{UninstallReport, apply_install, diff_install, plan_install, uninstall};
-use kith::receipts::{BridgeLinkReceipt, ReceiptStore};
-use kith::render::render_bundle;
-use kith::t3::{
+use onefold::config::{LoadedConfig, RuntimeKind};
+use onefold::doctor::{DoctorErrorReport, run_doctor};
+use onefold::env::OnefoldEnv;
+use onefold::error::{CommandErrorDetail, CommandErrorReport, OnefoldError};
+use onefold::fs_safe::with_writer_lock;
+use onefold::init::run_init;
+use onefold::install::{UninstallReport, apply_install, diff_install, plan_install, uninstall};
+use onefold::receipts::{BridgeLinkReceipt, ReceiptStore};
+use onefold::render::render_bundle;
+use onefold::t3::{
     BridgeAction, BridgeActionOutcome, link_antigravity_bridges,
     link_antigravity_bridges_incremental,
 };
-use kith::targets::resolve_targets;
-use kith::why::run_why;
+use onefold::targets::resolve_targets;
+use onefold::why::run_why;
 
 #[derive(Debug, Parser)]
 #[command(
-    name = "kith",
+    name = "onefold",
     version,
     about = "Portable context compiler for coding agents (standalone or with T3 Code)"
 )]
 struct Cli {
-    /// Override home directory (defaults to $HOME / $KITH_HOME).
+    /// Override home directory (defaults to $HOME / $ONEFOLD_HOME).
     #[arg(long, global = true)]
     home: Option<PathBuf>,
 
-    /// Override kith config directory (defaults to ~/.config/kith).
+    /// Override onefold config directory (defaults to ~/.config/onefold).
     #[arg(long, global = true)]
     config_dir: Option<PathBuf>,
 
-    /// Override kith data directory (defaults to ~/.local/share/kith).
+    /// Override onefold data directory (defaults to ~/.local/share/onefold).
     #[arg(long, global = true)]
     data_dir: Option<PathBuf>,
 
@@ -56,7 +56,7 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Commands {
-    /// Initialize ~/.config/kith/ (neutral core.md + optional --examples taste modules) and scan existing runtime files.
+    /// Initialize ~/.config/onefold/ (neutral core.md + optional --examples taste modules) and scan existing runtime files.
     Init(InitArgs),
 
     /// Compile the managed block or inspect the per-runtime context budget breakdown (--explain).
@@ -68,7 +68,7 @@ enum Commands {
     /// Preview, diff, or apply compiled instruction blocks and on-demand modules across runtimes.
     Install(InstallArgs),
 
-    /// Cleanly remove kith-managed blocks and owned module assets while preserving user content.
+    /// Cleanly remove onefold-managed blocks and owned module assets while preserving user content.
     Uninstall(UninstallArgs),
 
     /// Verify installed blocks, receipts, module/reference hashes, Antigravity caps, and T3 links.
@@ -96,19 +96,19 @@ impl Commands {
 
 #[derive(Debug, Args)]
 struct InitArgs {
-    /// Include editable taste & judgment example modules (engineering, writing, visual + references, kith operator guide).
+    /// Include editable taste & judgment example modules (engineering, writing, visual + references, onefold operator guide).
     #[arg(long)]
     examples: bool,
 
-    /// Import an existing runtime instruction file into ~/.config/kith/core.md (non-destructive).
+    /// Import an existing runtime instruction file into ~/.config/onefold/core.md (non-destructive).
     #[arg(long)]
     import: Option<RuntimeKind>,
 
-    /// Opt in to linking T3 Antigravity provider homes during `kith install --apply`.
+    /// Opt in to linking T3 Antigravity provider homes during `onefold install --apply`.
     #[arg(long)]
     link_antigravity: bool,
 
-    /// Overwrite existing kith.toml, core.md (backed up first), and selected example files.
+    /// Overwrite existing onefold.toml, core.md (backed up first), and selected example files.
     #[arg(long)]
     force: bool,
 }
@@ -152,7 +152,7 @@ struct InstallArgs {
     #[arg(long, conflicts_with_all = ["apply", "unattended"])]
     diff: bool,
 
-    /// Adopt an existing unmanaged or externally edited kith block.
+    /// Adopt an existing unmanaged or externally edited onefold block.
     #[arg(long)]
     adopt: bool,
 
@@ -207,7 +207,7 @@ enum T3Commands {
 struct LinkAntigravityReport {
     report_schema: u32,
     command: String,
-    kith_version: String,
+    onefold_version: String,
     os: String,
     ok: bool,
     applied: bool,
@@ -230,7 +230,7 @@ fn main() -> ExitCode {
                 let envelope = CommandErrorReport {
                     report_schema: 1,
                     command: "cli".to_string(),
-                    kith_version: env!("CARGO_PKG_VERSION").to_string(),
+                    onefold_version: env!("CARGO_PKG_VERSION").to_string(),
                     os: std::env::consts::OS.to_string(),
                     ok: false,
                     error: CommandErrorDetail {
@@ -238,7 +238,7 @@ fn main() -> ExitCode {
                         message: err.to_string().trim().to_string(),
                         path: None,
                         hint: Some(
-                            "Run `kith --help` to inspect valid flags and subcommands.".into(),
+                            "Run `onefold --help` to inspect valid flags and subcommands.".into(),
                         ),
                     },
                 };
@@ -265,7 +265,7 @@ fn main() -> ExitCode {
                     write_json(&envelope);
                 }
             } else {
-                write_stderr_line(&format!("kith: {err}"));
+                write_stderr_line(&format!("onefold: {err}"));
                 if let Some(hint) = err.hint() {
                     write_stderr_line(&format!("hint: {hint}"));
                 }
@@ -279,9 +279,9 @@ fn main() -> ExitCode {
     }
 }
 
-fn run(cli: Cli) -> kith::error::Result<ExitCode> {
+fn run(cli: Cli) -> onefold::error::Result<ExitCode> {
     let json = cli.json;
-    let env = KithEnv::resolve(
+    let env = OnefoldEnv::resolve(
         cli.home.as_deref(),
         cli.config_dir.as_deref(),
         cli.data_dir.as_deref(),
@@ -311,7 +311,7 @@ fn run(cli: Cli) -> kith::error::Result<ExitCode> {
             if let Some(rt) = args.runtime
                 && !bundle.blocks_by_runtime.contains_key(&rt)
             {
-                return Err(KithError::Config(format!(
+                return Err(OnefoldError::Config(format!(
                     "runtime '{rt}' is not enabled in {}",
                     loaded.manifest_path.display()
                 )));
@@ -339,7 +339,7 @@ fn run(cli: Cli) -> kith::error::Result<ExitCode> {
             if let Some(rt) = args.runtime
                 && !bundle.blocks_by_runtime.contains_key(&rt)
             {
-                return Err(KithError::Config(format!(
+                return Err(OnefoldError::Config(format!(
                     "runtime '{rt}' is not enabled in {}",
                     loaded.manifest_path.display()
                 )));
@@ -416,7 +416,7 @@ fn run(cli: Cli) -> kith::error::Result<ExitCode> {
                 let report = UninstallReport {
                     report_schema: 1,
                     command: "uninstall".to_string(),
-                    kith_version: env!("CARGO_PKG_VERSION").to_string(),
+                    onefold_version: env!("CARGO_PKG_VERSION").to_string(),
                     os: std::env::consts::OS.to_string(),
                     ok: true,
                     applied: args.apply,
@@ -428,11 +428,11 @@ fn run(cli: Cli) -> kith::error::Result<ExitCode> {
                 return Ok(ExitCode::SUCCESS);
             }
             if outcome.items.is_empty() {
-                writeln_stdout("kith uninstall: nothing to remove");
+                writeln_stdout("onefold uninstall: nothing to remove");
                 return Ok(ExitCode::SUCCESS);
             }
             writeln_stdout(&format!(
-                "kith uninstall ({})",
+                "onefold uninstall ({})",
                 if args.apply {
                     "applied"
                 } else {
@@ -476,7 +476,7 @@ fn run(cli: Cli) -> kith::error::Result<ExitCode> {
         }
         Commands::T3(args) => match args.command {
             T3Commands::LinkAntigravity { apply } => {
-                let manifest_path = env.config_dir.join("kith.toml");
+                let manifest_path = env.config_dir.join("onefold.toml");
                 let state_dir = if manifest_path.exists() {
                     LoadedConfig::load(&env, &[])?.effective_t3_state_dir
                 } else {
@@ -513,7 +513,7 @@ fn run(cli: Cli) -> kith::error::Result<ExitCode> {
                     let report = LinkAntigravityReport {
                         report_schema: 1,
                         command: "t3.link-antigravity".to_string(),
-                        kith_version: env!("CARGO_PKG_VERSION").to_string(),
+                        onefold_version: env!("CARGO_PKG_VERSION").to_string(),
                         os: std::env::consts::OS.to_string(),
                         ok: !had_problem,
                         applied: apply,
@@ -529,13 +529,13 @@ fn run(cli: Cli) -> kith::error::Result<ExitCode> {
                 }
                 if actions.is_empty() {
                     writeln_stdout(&format!(
-                        "kith t3 link-antigravity: no T3 Antigravity provider homes found under {}",
+                        "onefold t3 link-antigravity: no T3 Antigravity provider homes found under {}",
                         state_dir.display()
                     ));
                     return Ok(ExitCode::SUCCESS);
                 }
                 writeln_stdout(&format!(
-                    "kith t3 link-antigravity ({})",
+                    "onefold t3 link-antigravity ({})",
                     if apply {
                         "applied"
                     } else {
@@ -576,19 +576,19 @@ fn write_json<T: Serialize>(value: &T) {
     match serde_json::to_string_pretty(value) {
         Ok(rendered) => writeln_stdout(&rendered),
         Err(err) => {
-            write_stderr_line(&format!("kith: failed to serialize JSON output: {err}"));
+            write_stderr_line(&format!("onefold: failed to serialize JSON output: {err}"));
         }
     }
 }
 
-/// Write to stdout while gracefully ignoring `BrokenPipe` (e.g. `kith ... | head`),
+/// Write to stdout while gracefully ignoring `BrokenPipe` (e.g. `onefold ... | head`),
 /// avoiding panics/aborts under `panic = "abort"` release builds.
 fn write_stdout(text: &str) {
     let mut out = io::stdout().lock();
     if let Err(err) = out.write_all(text.as_bytes())
         && err.kind() != io::ErrorKind::BrokenPipe
     {
-        write_stderr_line(&format!("kith: stdout write failed: {err}"));
+        write_stderr_line(&format!("onefold: stdout write failed: {err}"));
     }
 }
 
@@ -597,7 +597,7 @@ fn writeln_stdout(text: &str) {
     if let Err(err) = writeln!(out, "{text}")
         && err.kind() != io::ErrorKind::BrokenPipe
     {
-        write_stderr_line(&format!("kith: stdout write failed: {err}"));
+        write_stderr_line(&format!("onefold: stdout write failed: {err}"));
     }
 }
 

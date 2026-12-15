@@ -5,8 +5,8 @@ use std::str::FromStr;
 
 use serde::{Deserialize, Serialize};
 
-use crate::env::{KithEnv, expand_tilde};
-use crate::error::{KithError, Result};
+use crate::env::{OnefoldEnv, expand_tilde};
+use crate::error::{OnefoldError, Result};
 use crate::fs_safe::{MAX_CONFIG_FILE_BYTES, read_bounded_bytes, read_bounded_string};
 
 pub const CURRENT_MANIFEST_SCHEMA: u32 = 1;
@@ -140,7 +140,7 @@ fn damerau_levenshtein(a: &str, b: &str) -> usize {
 }
 
 impl FromStr for RuntimeKind {
-    type Err = KithError;
+    type Err = OnefoldError;
 
     fn from_str(s: &str) -> Result<Self> {
         match s.trim().to_ascii_lowercase().as_str() {
@@ -149,7 +149,7 @@ impl FromStr for RuntimeKind {
             "opencode" => Ok(RuntimeKind::Opencode),
             "antigravity" | "agy" => Ok(RuntimeKind::Antigravity),
             "grok" | "grok-build" => Ok(RuntimeKind::Grok),
-            other => Err(KithError::Config(format!(
+            other => Err(OnefoldError::Config(format!(
                 "unknown runtime '{other}' (expected one of: codex, claude, opencode, antigravity, grok)"
             ))),
         }
@@ -237,7 +237,7 @@ struct RawHostConfig {
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct RawKithManifest {
+struct RawOnefoldManifest {
     #[serde(default = "default_schema")]
     schema: u32,
     #[serde(default = "default_runtime_strings")]
@@ -257,7 +257,7 @@ fn default_runtime_strings() -> Vec<String> {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct KithManifest {
+pub struct OnefoldManifest {
     #[serde(default = "default_schema")]
     pub schema: u32,
     #[serde(default = "default_runtimes")]
@@ -268,7 +268,7 @@ pub struct KithManifest {
     pub overlays: Vec<OverlaySpec>,
 }
 
-impl Default for KithManifest {
+impl Default for OnefoldManifest {
     fn default() -> Self {
         Self {
             schema: CURRENT_MANIFEST_SCHEMA,
@@ -281,11 +281,11 @@ impl Default for KithManifest {
 
 #[derive(Debug, Clone)]
 pub struct LoadedConfig {
-    pub manifest: KithManifest,
+    pub manifest: OnefoldManifest,
     pub manifest_path: PathBuf,
     pub base_dir: PathBuf,
     pub overlays: Vec<ResolvedOverlay>,
-    /// Number of leading entries in `overlays` declared by the shared `kith.toml`.
+    /// Number of leading entries in `overlays` declared by the shared `onefold.toml`.
     pub shared_overlay_count: usize,
     pub effective_t3_state_dir: PathBuf,
     /// Present when `<data_dir>/host.toml` exists on this machine.
@@ -302,11 +302,11 @@ pub struct LoadedConfig {
 }
 
 impl LoadedConfig {
-    pub fn load(env: &KithEnv, cli_overlays: &[PathBuf]) -> Result<Self> {
-        let manifest_path = env.config_dir.join("kith.toml");
+    pub fn load(env: &OnefoldEnv, cli_overlays: &[PathBuf]) -> Result<Self> {
+        let manifest_path = env.config_dir.join("onefold.toml");
         if !manifest_path.exists() {
-            return Err(KithError::Config(format!(
-                "manifest not found at {} — run `kith init` first",
+            return Err(OnefoldError::Config(format!(
+                "manifest not found at {} — run `onefold init` first",
                 manifest_path.display()
             )));
         }
@@ -314,10 +314,10 @@ impl LoadedConfig {
 
         check_manifest_schema_first(&raw, &manifest_path, "manifest")?;
 
-        let raw_manifest: RawKithManifest = parse_strict_toml(&raw, &manifest_path)?;
+        let raw_manifest: RawOnefoldManifest = parse_strict_toml(&raw, &manifest_path)?;
         if raw_manifest.schema == 0 || raw_manifest.schema > CURRENT_MANIFEST_SCHEMA {
-            return Err(KithError::Config(format!(
-                "manifest schema {} in {} is not supported by this kith binary (v{}, max schema {}); upgrade kith on this machine",
+            return Err(OnefoldError::Config(format!(
+                "manifest schema {} in {} is not supported by this onefold binary (v{}, max schema {}); upgrade onefold on this machine",
                 raw_manifest.schema,
                 manifest_path.display(),
                 env!("CARGO_PKG_VERSION"),
@@ -333,15 +333,15 @@ impl LoadedConfig {
                 "manifest must enable at least one runtime in `runtimes`".to_string()
             } else {
                 format!(
-                    "none of the runtimes in {} are recognized by kith v{} — upgrade kith on this machine",
+                    "none of the runtimes in {} are recognized by onefold v{} — upgrade onefold on this machine",
                     manifest_path.display(),
                     env!("CARGO_PKG_VERSION")
                 )
             };
-            return Err(KithError::Config(hint));
+            return Err(OnefoldError::Config(hint));
         }
 
-        let mut manifest = KithManifest {
+        let mut manifest = OnefoldManifest {
             schema: raw_manifest.schema,
             runtimes: deduped,
             t3: raw_manifest.t3,
@@ -351,7 +351,7 @@ impl LoadedConfig {
         let base_dir = env
             .config_dir
             .canonicalize()
-            .map_err(|e| KithError::io(&env.config_dir, e))?;
+            .map_err(|e| OnefoldError::io(&env.config_dir, e))?;
 
         let mut host_config_path = None;
         let mut host_config_raw = None;
@@ -364,7 +364,7 @@ impl LoadedConfig {
         if candidate_host_path.exists() {
             let host_bytes = read_bounded_bytes(&candidate_host_path, MAX_CONFIG_FILE_BYTES)?;
             let host_text = String::from_utf8(host_bytes.clone()).map_err(|_| {
-                KithError::Config(format!(
+                OnefoldError::Config(format!(
                     "host config is not valid UTF-8: {}",
                     candidate_host_path.display()
                 ))
@@ -372,8 +372,8 @@ impl LoadedConfig {
             check_manifest_schema_first(&host_text, &candidate_host_path, "host config")?;
             let host: RawHostConfig = parse_strict_toml(&host_text, &candidate_host_path)?;
             if host.schema == 0 || host.schema > CURRENT_MANIFEST_SCHEMA {
-                return Err(KithError::Config(format!(
-                    "host config schema {} in {} is not supported by this kith binary (v{}, max schema {}); upgrade kith on this machine",
+                return Err(OnefoldError::Config(format!(
+                    "host config schema {} in {} is not supported by this onefold binary (v{}, max schema {}); upgrade onefold on this machine",
                     host.schema,
                     candidate_host_path.display(),
                     env!("CARGO_PKG_VERSION"),
@@ -381,7 +381,7 @@ impl LoadedConfig {
                 )));
             }
             if host.runtimes.is_some() && host.skip_runtimes.is_some() {
-                return Err(KithError::Config(format!(
+                return Err(OnefoldError::Config(format!(
                     "host config {} cannot set both `runtimes` and `skip_runtimes`",
                     candidate_host_path.display()
                 )));
@@ -389,7 +389,7 @@ impl LoadedConfig {
             if let Some(ref rt_list) = host.runtimes {
                 let parsed = parse_strict_runtimes(rt_list, &candidate_host_path, "runtimes")?;
                 if parsed.is_empty() {
-                    return Err(KithError::Config(format!(
+                    return Err(OnefoldError::Config(format!(
                         "host config {} must enable at least one known runtime in `runtimes`",
                         candidate_host_path.display()
                     )));
@@ -446,14 +446,14 @@ impl LoadedConfig {
             let raw = cli_path.to_string_lossy().to_string();
             let expanded = expand_tilde(cli_path, &env.home_dir);
             let resolved = expanded.canonicalize().map_err(|e| {
-                KithError::Overlay(format!(
+                OnefoldError::Overlay(format!(
                     "CLI overlay '{}' could not be resolved: {e}",
                     cli_path.display()
                 ))
             })?;
             validate_overlay_dir(&resolved)?;
             if !seen_overlay_paths.insert(resolved.clone()) {
-                return Err(KithError::Overlay(format!(
+                return Err(OnefoldError::Overlay(format!(
                     "duplicate or self-referential CLI overlay directory: {}",
                     resolved.display()
                 )));
@@ -494,26 +494,26 @@ impl LoadedConfig {
 }
 
 fn check_manifest_schema_first(raw: &str, path: &Path, label: &str) -> Result<()> {
-    let val: toml::Value = toml::from_str(raw).map_err(|e| KithError::Toml {
+    let val: toml::Value = toml::from_str(raw).map_err(|e| OnefoldError::Toml {
         path: path.to_path_buf(),
         source: Box::new(e),
     })?;
     if let Some(schema_val) = val.get("schema") {
         let Some(schema_num) = schema_val.as_integer() else {
-            return Err(KithError::Config(format!(
+            return Err(OnefoldError::Config(format!(
                 "invalid non-integer `schema` in {}",
                 path.display()
             )));
         };
         if schema_num <= 0 {
-            return Err(KithError::Config(format!(
+            return Err(OnefoldError::Config(format!(
                 "invalid {label} schema {schema_num} in {} (expected 1..={CURRENT_MANIFEST_SCHEMA})",
                 path.display()
             )));
         }
         if schema_num > CURRENT_MANIFEST_SCHEMA as i64 {
-            return Err(KithError::Config(format!(
-                "{label} schema {schema_num} in {} is newer than this kith binary (v{}, max schema {CURRENT_MANIFEST_SCHEMA}); upgrade kith on this machine",
+            return Err(OnefoldError::Config(format!(
+                "{label} schema {schema_num} in {} is newer than this onefold binary (v{}, max schema {CURRENT_MANIFEST_SCHEMA}); upgrade onefold on this machine",
                 path.display(),
                 env!("CARGO_PKG_VERSION")
             )));
@@ -526,13 +526,13 @@ fn parse_strict_toml<T: for<'de> Deserialize<'de>>(raw: &str, path: &Path) -> Re
     toml::from_str(raw).map_err(|e| {
         let msg = e.to_string();
         if msg.contains("unknown field") {
-            KithError::Config(format!(
-                "failed to parse {} ({msg}; this config may require a newer kith — installed v{})",
+            OnefoldError::Config(format!(
+                "failed to parse {} ({msg}; this config may require a newer onefold — installed v{})",
                 path.display(),
                 env!("CARGO_PKG_VERSION")
             ))
         } else {
-            KithError::Toml {
+            OnefoldError::Toml {
                 path: path.to_path_buf(),
                 source: Box::new(e),
             }
@@ -557,7 +557,7 @@ fn parse_lenient_runtimes(
             Err(_) => {
                 let trimmed = raw.trim();
                 if let Some(suggestion) = suggest_runtime_typo(trimmed) {
-                    return Err(KithError::Config(format!(
+                    return Err(OnefoldError::Config(format!(
                         "unknown runtime '{}' in {} (did you mean '{}'?)",
                         trimmed,
                         path.display(),
@@ -565,7 +565,7 @@ fn parse_lenient_runtimes(
                     )));
                 }
                 warnings.push(format!(
-                    "ignoring unknown runtime '{}' in {} (upgrade kith if this is a newer runtime)",
+                    "ignoring unknown runtime '{}' in {} (upgrade onefold if this is a newer runtime)",
                     trimmed,
                     path.display()
                 ));
@@ -596,7 +596,7 @@ fn parse_strict_runtimes(
                 } else {
                     "expected one of: codex, claude, opencode, antigravity, grok".into()
                 };
-                return Err(KithError::Config(format!(
+                return Err(OnefoldError::Config(format!(
                     "unknown runtime '{}' in {} `{field}` ({hint})",
                     trimmed,
                     path.display()
@@ -621,7 +621,7 @@ fn append_overlay_spec(
     let resolved = resolve_overlay_path(raw_path, base_dir, home_dir)?;
     validate_overlay_dir(&resolved)?;
     if !seen_overlay_paths.insert(resolved.clone()) {
-        return Err(KithError::Overlay(format!(
+        return Err(OnefoldError::Overlay(format!(
             "duplicate or self-referential overlay directory: {}",
             resolved.display()
         )));
@@ -637,7 +637,9 @@ fn append_overlay_spec(
 fn resolve_overlay_path(raw: &str, base_dir: &Path, home_dir: &Path) -> Result<PathBuf> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
-        return Err(KithError::Overlay("overlay path must not be empty".into()));
+        return Err(OnefoldError::Overlay(
+            "overlay path must not be empty".into(),
+        ));
     }
     let expanded = expand_tilde(Path::new(trimmed), home_dir);
     let candidate = if expanded.is_absolute() {
@@ -646,26 +648,26 @@ fn resolve_overlay_path(raw: &str, base_dir: &Path, home_dir: &Path) -> Result<P
         base_dir.join(expanded)
     };
     candidate.canonicalize().map_err(|e| {
-        KithError::Overlay(format!(
+        OnefoldError::Overlay(format!(
             "overlay path '{trimmed}' does not exist or cannot be accessed: {e}"
         ))
     })
 }
 
 /// Overlays supply content only (`core.md`, `modules/`) and may never carry a
-/// nested manifest (`kith.toml`, `host.toml`, `kith.local.toml`) to chain overlays
+/// nested manifest (`onefold.toml`, `host.toml`, `onefold.local.toml`) to chain overlays
 /// or redirect install destinations.
 fn validate_overlay_dir(dir: &Path) -> Result<()> {
     if !dir.is_dir() {
-        return Err(KithError::Overlay(format!(
+        return Err(OnefoldError::Overlay(format!(
             "overlay '{}' is not a directory",
             dir.display()
         )));
     }
-    for forbidden in ["kith.toml", "host.toml", "kith.local.toml"] {
+    for forbidden in ["onefold.toml", "host.toml", "onefold.local.toml"] {
         let nested_manifest = dir.join(forbidden);
         if nested_manifest.exists() {
-            return Err(KithError::Overlay(format!(
+            return Err(OnefoldError::Overlay(format!(
                 "overlay '{}' contains {forbidden}; overlays are content-only and cannot chain manifests or redirect destinations",
                 dir.display()
             )));
@@ -676,19 +678,19 @@ fn validate_overlay_dir(dir: &Path) -> Result<()> {
 
 pub fn validate_portable_path_component(name: &str, context: &str) -> Result<()> {
     if name.is_empty() {
-        return Err(KithError::Config(format!(
+        return Err(OnefoldError::Config(format!(
             "invalid {context}: empty path component"
         )));
     }
     if name.ends_with('.') || name.ends_with(' ') {
-        return Err(KithError::Config(format!(
+        return Err(OnefoldError::Config(format!(
             "invalid {context} '{name}': trailing dots or spaces are not portable across Windows"
         )));
     }
     if name.chars().any(|c| {
         c.is_control() || matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*')
     }) {
-        return Err(KithError::Config(format!(
+        return Err(OnefoldError::Config(format!(
             "invalid {context} '{name}': contains characters that are not portable across filesystems"
         )));
     }
@@ -720,7 +722,7 @@ pub fn validate_portable_path_component(name: &str, context: &str) -> Result<()>
             | "LPT9"
     );
     if is_reserved {
-        return Err(KithError::Config(format!(
+        return Err(OnefoldError::Config(format!(
             "invalid {context} '{name}': Windows reserved device name is not portable"
         )));
     }
@@ -729,19 +731,19 @@ pub fn validate_portable_path_component(name: &str, context: &str) -> Result<()>
 
 pub fn validate_module_id(name: &str) -> Result<()> {
     if name.is_empty() || name.len() > 64 {
-        return Err(KithError::Config(format!(
+        return Err(OnefoldError::Config(format!(
             "invalid module id '{name}': length must be 1..=64"
         )));
     }
     let mut chars = name.chars();
     let first = chars.next().unwrap();
     if !first.is_ascii_alphanumeric() {
-        return Err(KithError::Config(format!(
+        return Err(OnefoldError::Config(format!(
             "invalid module id '{name}': must start with ASCII alphanumeric"
         )));
     }
     if !chars.all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
-        return Err(KithError::Config(format!(
+        return Err(OnefoldError::Config(format!(
             "invalid module id '{name}': allowed characters are [A-Za-z0-9_-]"
         )));
     }

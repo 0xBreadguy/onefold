@@ -5,7 +5,7 @@ use serde::Serialize;
 
 use crate::config::{ANTIGRAVITY_RULE_BYTE_LIMIT, LoadedConfig, RuntimeKind};
 use crate::doctor::{TargetHealth, run_doctor};
-use crate::env::KithEnv;
+use crate::env::OnefoldEnv;
 use crate::error::Result;
 use crate::render::RenderedBundle;
 use crate::t3::AntigravityBridgeState;
@@ -69,7 +69,7 @@ pub struct WhyRuntimeReport {
 pub struct WhyReport {
     pub report_schema: u32,
     pub command: String,
-    pub kith_version: String,
+    pub onefold_version: String,
     pub os: String,
     pub ok: bool,
     pub matching_mode: String,
@@ -88,7 +88,7 @@ impl WhyReport {
     pub fn format_human(&self) -> String {
         let mut out = String::new();
         out.push_str(&format!(
-            "kith why ({} trigger match): \"{}\"\n",
+            "onefold why ({} trigger match): \"{}\"\n",
             self.matching_mode, self.task
         ));
         out.push_str(&format!(
@@ -219,7 +219,7 @@ impl WhyReport {
 }
 
 pub fn run_why(
-    env: &KithEnv,
+    env: &OnefoldEnv,
     loaded: &LoadedConfig,
     bundle: &RenderedBundle,
     target_plan: &TargetPlan,
@@ -291,7 +291,7 @@ pub fn run_why(
                 if active_on_host && asset_health != TargetHealth::Ok {
                     overall_ok = false;
                     warnings.push(format!(
-                        "matched module '{}' installed asset is `{}` ({}) — verify with `kith doctor` before trusting {}",
+                        "matched module '{}' installed asset is `{}` ({}) — verify with `onefold doctor` before trusting {}",
                         m.id,
                         asset_health.as_str(),
                         if asset_findings.is_empty() {
@@ -342,9 +342,9 @@ pub fn run_why(
                 overall_ok = false;
                 let action_hint = match doc_row.health {
                     TargetHealth::Tampered | TargetHealth::Conflict => {
-                        "inspect with `kith doctor` / `kith install --diff`"
+                        "inspect with `onefold doctor` / `onefold install --diff`"
                     }
-                    _ => "run `kith doctor` / `kith install --apply`",
+                    _ => "run `onefold doctor` / `onefold install --apply`",
                 };
                 warnings.push(format!(
                     "live install state is `{}` — {action_hint}",
@@ -394,7 +394,7 @@ pub fn run_why(
     Ok(WhyReport {
         report_schema: 1,
         command: "why".to_string(),
-        kith_version: env!("CARGO_PKG_VERSION").to_string(),
+        onefold_version: env!("CARGO_PKG_VERSION").to_string(),
         os: std::env::consts::OS.to_string(),
         ok: overall_ok,
         matching_mode: "heuristic".to_string(),
@@ -488,12 +488,12 @@ mod tests {
         let filler_only = tokenize("in to of on at is it or by as an be if");
         assert!(filler_only.is_empty());
 
-        let kith_hits = match_module(
+        let onefold_hits = match_module(
             &q,
-            "kith",
+            "onefold",
             "Updating global agent rules, modules, or byte budgets",
-            Some("Edit shared judgment in ~/.config/kith/ and run kith install --apply."),
+            Some("Edit shared judgment in ~/.config/onefold/ and run onefold install --apply."),
         );
-        assert!(kith_hits.is_empty());
+        assert!(onefold_hits.is_empty());
     }
 }

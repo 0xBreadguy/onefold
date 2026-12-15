@@ -1,27 +1,27 @@
-# Install a prebuilt kith binary from GitHub Releases on Windows with SHA-256 verification.
+# Install a prebuilt onefold binary from GitHub Releases on Windows with SHA-256 verification.
 #
 # Usage:
-#   irm https://raw.githubusercontent.com/0xBreadguy/kith/v0.2.1/scripts/install.ps1 | iex
+#   irm https://raw.githubusercontent.com/0xBreadguy/onefold/v0.2.1/scripts/install.ps1 | iex
 #
 # Optional environment overrides:
-#   $env:KITH_VERSION     = "v0.2.1"
-#   $env:KITH_INSTALL_DIR = "$env:LOCALAPPDATA\kith\bin"
+#   $env:ONEFOLD_VERSION     = "v0.2.1"
+#   $env:ONEFOLD_INSTALL_DIR = "$env:LOCALAPPDATA\onefold\bin"
 
 $ErrorActionPreference = "Stop"
 
-$Repo = "0xBreadguy/kith"
-$Version = if ($env:KITH_VERSION) { $env:KITH_VERSION } else { "v0.2.1" }
-$InstallDir = if ($env:KITH_INSTALL_DIR) { $env:KITH_INSTALL_DIR } else { Join-Path $env:LOCALAPPDATA "kith\bin" }
+$Repo = "0xBreadguy/onefold"
+$Version = if ($env:ONEFOLD_VERSION) { $env:ONEFOLD_VERSION } else { "v0.2.1" }
+$InstallDir = if ($env:ONEFOLD_INSTALL_DIR) { $env:ONEFOLD_INSTALL_DIR } else { Join-Path $env:LOCALAPPDATA "onefold\bin" }
 
 if ([Environment]::Is64BitOperatingSystem -ne $true) {
-    throw "kith prebuilt Windows binaries require 64-bit Windows (x86_64)."
+    throw "onefold prebuilt Windows binaries require 64-bit Windows (x86_64)."
 }
 
 $Target = "x86_64-pc-windows-msvc"
-$Archive = "kith-$Version-$Target.zip"
+$Archive = "onefold-$Version-$Target.zip"
 $BaseUrl = "https://github.com/$Repo/releases/download/$Version"
 
-$TmpDir = Join-Path ([System.IO.Path]::GetTempPath()) ("kith-install-" + [System.Guid]::NewGuid().ToString("N"))
+$TmpDir = Join-Path ([System.IO.Path]::GetTempPath()) ("onefold-install-" + [System.Guid]::NewGuid().ToString("N"))
 New-Item -ItemType Directory -Path $TmpDir -Force | Out-Null
 
 try {
@@ -54,13 +54,13 @@ try {
     $ExtractDir = Join-Path $TmpDir "extract"
     Expand-Archive -Path $ArchivePath -DestinationPath $ExtractDir -Force
 
-    $SrcBin = Join-Path $ExtractDir "kith-$Version-$Target\kith.exe"
+    $SrcBin = Join-Path $ExtractDir "onefold-$Version-$Target\onefold.exe"
     if (-not (Test-Path -Path $SrcBin -PathType Leaf)) {
         throw "Archive did not contain expected binary: $SrcBin"
     }
 
     New-Item -ItemType Directory -Path $InstallDir -Force | Out-Null
-    $DestBin = Join-Path $InstallDir "kith.exe"
+    $DestBin = Join-Path $InstallDir "onefold.exe"
     Copy-Item -Path $SrcBin -Destination $DestBin -Force
 
     $UserPath = [Environment]::GetEnvironmentVariable("Path", "User")

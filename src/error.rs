@@ -2,7 +2,7 @@ use serde::Serialize;
 use std::path::{Path, PathBuf};
 use thiserror::Error;
 
-pub type Result<T> = std::result::Result<T, KithError>;
+pub type Result<T> = std::result::Result<T, OnefoldError>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ConflictKind {
@@ -12,7 +12,7 @@ pub enum ConflictKind {
 }
 
 #[derive(Debug, Error)]
-pub enum KithError {
+pub enum OnefoldError {
     #[error("configuration error: {0}")]
     Config(String),
 
@@ -78,18 +78,18 @@ pub struct CommandErrorDetail {
 pub struct CommandErrorReport {
     pub report_schema: u32,
     pub command: String,
-    pub kith_version: String,
+    pub onefold_version: String,
     pub os: String,
     pub ok: bool,
     pub error: CommandErrorDetail,
 }
 
 impl CommandErrorReport {
-    pub fn from_error(command: &str, err: &KithError) -> Self {
+    pub fn from_error(command: &str, err: &OnefoldError) -> Self {
         Self {
             report_schema: 1,
             command: command.to_string(),
-            kith_version: env!("CARGO_PKG_VERSION").to_string(),
+            onefold_version: env!("CARGO_PKG_VERSION").to_string(),
             os: std::env::consts::OS.to_string(),
             ok: false,
             error: CommandErrorDetail::from_error(err),
@@ -98,7 +98,7 @@ impl CommandErrorReport {
 }
 
 impl CommandErrorDetail {
-    pub fn from_error(err: &KithError) -> Self {
+    pub fn from_error(err: &OnefoldError) -> Self {
         Self {
             kind: err.kind_slug().to_string(),
             message: err.to_string(),
@@ -108,7 +108,7 @@ impl CommandErrorDetail {
     }
 }
 
-impl KithError {
+impl OnefoldError {
     pub fn io(path: impl Into<PathBuf>, source: std::io::Error) -> Self {
         Self::Io {
             path: path.into(),
@@ -171,22 +171,22 @@ impl KithError {
     pub fn hint(&self) -> Option<String> {
         match self {
             Self::AntigravityCapExceeded { bytes, limit, .. } => Some(format!(
-                "Exceeds Antigravity limit by {} bytes. Run `kith render --explain --runtime antigravity` to see managed vs. unmanaged byte counts, trim core.md or move detail into modules/, or exclude Antigravity on this host via `skip_runtimes = [\"antigravity\"]` in host.toml.",
+                "Exceeds Antigravity limit by {} bytes. Run `onefold render --explain --runtime antigravity` to see managed vs. unmanaged byte counts, trim core.md or move detail into modules/, or exclude Antigravity on this host via `skip_runtimes = [\"antigravity\"]` in host.toml.",
                 bytes.saturating_sub(*limit)
             )),
             Self::LockHeld(_) => Some(
-                "Another kith process is writing state; wait for it to finish and retry.".into(),
+                "Another onefold process is writing state; wait for it to finish and retry.".into(),
             ),
             Self::UnsafePath(_) => Some(
-                "kith refuses symlinks and paths outside allowed roots. Track ~/.config/kith/ instead of symlinking runtime instruction files, or exclude a symlink-managed runtime on this host via `skip_runtimes = [\"<runtime>\"]` in host.toml.".into(),
+                "onefold refuses symlinks and paths outside allowed roots. Track ~/.config/onefold/ instead of symlinking runtime instruction files, or exclude a symlink-managed runtime on this host via `skip_runtimes = [\"<runtime>\"]` in host.toml.".into(),
             ),
             Self::OwnershipConflict { kind, .. } => Some(match kind {
-                ConflictKind::Install => "Inspect differences with `kith install --diff`. To replace external edits (saving a backup first), rerun `kith install --adopt --apply`.".into(),
-                ConflictKind::Uninstall => "Inspect and preserve your edits first, or rerun `kith uninstall --force --apply` (a backup will be saved first).".into(),
+                ConflictKind::Install => "Inspect differences with `onefold install --diff`. To replace external edits (saving a backup first), rerun `onefold install --adopt --apply`.".into(),
+                ConflictKind::Uninstall => "Inspect and preserve your edits first, or rerun `onefold uninstall --force --apply` (a backup will be saved first).".into(),
                 ConflictKind::Concurrent => "The file changed on disk during this operation. Review the current file and rerun the command.".into(),
             }),
             Self::MarkerConflict { .. } => Some(
-                "Repair or remove the unpaired <!-- kith:begin --> / <!-- kith:end --> markers in the target file, then rerun `kith doctor`.".into(),
+                "Repair or remove the unpaired <!-- onefold:begin --> / <!-- onefold:end --> markers in the target file, then rerun `onefold doctor`.".into(),
             ),
             Self::Config(_)
             | Self::Overlay(_)
