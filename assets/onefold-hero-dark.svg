@@ -1,139 +1,101 @@
-<svg width="1200" height="390" viewBox="0 0 1200 390" fill="none" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="onefold compiles one core.md and on-demand modules folder through its interlocking fold mark into five native coding-agent instruction files while preserving existing user lines">
+<svg width="1200" height="648" viewBox="0 0 1200 648" fill="none" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="onefold takes one source of your taste and rules and folds the same block into Claude Code, Codex, OpenCode, Antigravity and Grok Build, beside the lines you already wrote in each">
   <style>
+    .sans { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", Helvetica, Arial, sans-serif; }
     .mono {
-      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Monaco, Consolas, monospace;
       font-variant-ligatures: none;
       font-feature-settings: "liga" 0, "calt" 0;
     }
   </style>
 
-  <!-- Top brand lockup -->
-  <g transform="translate(24, 16)">
-    <path d="M0 0H20V7.5H7.5V20H0Z" fill="#F4F4F1"/>
-    <path d="M30 30H10V22.5H22.5V10H30Z" fill="#F4F4F1"/>
-    <rect x="10" y="10" width="10" height="10" fill="#E85D3F"/>
-    <text x="42" y="24" fill="#F4F4F1" class="mono" font-size="24" font-weight="700" letter-spacing="-0.8">onefold</text>
-    <text x="1152" y="21" text-anchor="end" fill="#6D717E" class="mono" font-size="12" font-weight="600" letter-spacing="1.2">ONE SOURCE · FIVE RUNTIMES · ZERO CLOBBER</text>
+  <!-- Lockup -->
+  <g transform="translate(48 36) scale(0.83333)"><path d="M0 0H32V12H12V32H0Z" fill="#F4F4F1"/><path d="M48 48H16V36H36V16H48Z" fill="#F4F4F1"/><rect x="16" y="16" width="16" height="16" fill="#E85D3F"/></g>
+  <text x="101" y="67" fill="#F4F4F1" class="mono" font-size="32" font-weight="700" letter-spacing="-1.25">onefold</text>
+  <text x="1152" y="63" text-anchor="end" fill="#737986" class="mono" font-size="15" font-weight="600" letter-spacing="1.6">ONE SOURCE · EVERY HARNESS · EVERY MACHINE</text>
+
+  <!-- Headline -->
+  <text x="46" y="176" fill="#F4F4F1" class="sans" font-size="78" font-weight="700" letter-spacing="-2.3">Set your taste once.</text>
+  <text x="46" y="258" fill="#E85D3F" class="sans" font-size="78" font-weight="700" letter-spacing="-2.3">Every harness gets it.</text>
+
+  <!-- The one source -->
+  <path d="M48 318H250L278 346V542H48Z" fill="#E85D3F"/>
+  <path d="M250 318V346H278Z" fill="rgba(13,14,17,0.28)"/>
+  <text x="72" y="366" fill="#0D0E11" class="mono" font-size="17" font-weight="700">core.md</text>
+  <text x="71" y="452" fill="#0D0E11" class="sans" font-size="33" font-weight="700" letter-spacing="-0.9">Your taste</text>
+  <text x="71" y="490" fill="#0D0E11" class="sans" font-size="33" font-weight="700" letter-spacing="-0.9">&amp; rules.</text>
+  <text x="72" y="520" fill="#0D0E11" fill-opacity="0.72" class="mono" font-size="13" font-weight="700" letter-spacing="1.4">WRITTEN ONCE</text>
+
+  <!-- The fold: one ribbon, source to mark to every file -->
+  <rect x="278" y="427" width="24" height="6" fill="#E85D3F"/>
+  <g transform="translate(302 378) scale(2.16667)"><path d="M0 0H32V12H12V32H0Z" fill="#F4F4F1"/><path d="M48 48H16V36H36V16H48Z" fill="#F4F4F1"/><rect x="16" y="16" width="16" height="16" fill="#E85D3F"/></g>
+  <rect x="406" y="427" width="746" height="6" fill="#E85D3F"/>
+
+  <!-- Five harness files: gray = your own lines, vermilion = the same fold in each -->
+  <g transform="translate(430 318)">
+    <path d="M0 0H108L132 24V224H0Z" fill="#161B22" stroke="#3B414D" stroke-width="2" stroke-linejoin="miter"/>
+    <path d="M108 0V24H132" stroke="#3B414D" stroke-width="2"/>
+    <rect x="18" y="38" width="64" height="10" fill="#5A6170"/>
+    <rect x="18" y="60" width="92" height="10" fill="#5A6170"/>
+    <rect x="-1" y="84" width="134" height="56" fill="#E85D3F"/>
+    <rect x="18" y="100" width="80" height="8" fill="#0D0E11" fill-opacity="0.82"/>
+    <rect x="18" y="116" width="52" height="8" fill="#0D0E11" fill-opacity="0.82"/>
+    <rect x="18" y="158" width="80" height="10" fill="#5A6170"/>
+    <rect x="18" y="180" width="52" height="10" fill="#5A6170"/>
+    <text x="66" y="259" text-anchor="middle" fill="#F4F4F1" class="sans" font-size="19" font-weight="600">Claude Code</text>
   </g>
-  <line x1="24" y1="60" x2="1176" y2="60" stroke="#262933" stroke-width="1"/>
-
-  <!-- Left column: core.md + modules/ -->
-  <g transform="translate(24, 84)">
-    <!-- core.md sheet -->
-    <rect x="0" y="0" width="336" height="148" rx="10" fill="#14161B" stroke="#383C4A" stroke-width="1.5"/>
-    <rect x="0" y="0" width="336" height="34" rx="10" fill="#0D0E11"/>
-    <rect x="0" y="24" width="336" height="10" fill="#0D0E11"/>
-    <line x1="0" y1="34" x2="336" y2="34" stroke="#262933" stroke-width="1"/>
-    <text x="16" y="22" fill="#F4F4F1" class="mono" font-size="13" font-weight="700">~/.config/onefold/core.md</text>
-    <rect x="242" y="8" width="80" height="18" rx="4" fill="#E85D3F"/>
-    <text x="282" y="21" text-anchor="middle" fill="#0D0E11" class="mono" font-size="10" font-weight="700">ALWAYS ON</text>
-
-    <!-- Vermilion vertical stroke = shared rule content -->
-    <rect x="16" y="48" width="4" height="84" rx="2" fill="#E85D3F"/>
-    <text x="30" y="64" fill="#F4F4F1" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13.5" font-weight="600">Lead with the outcome.</text>
-    <text x="30" y="88" fill="#A4A7B2" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13">Verify changes with real checks.</text>
-    <text x="30" y="112" fill="#A4A7B2" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13">Preserve existing user work.</text>
-    <text x="30" y="132" fill="#6D717E" class="mono" font-size="11">Tier 1 · compiled into every agent</text>
-
-    <!-- modules/ sheet -->
-    <rect x="0" y="164" width="336" height="92" rx="10" fill="#14161B" stroke="#262933" stroke-width="1.5"/>
-    <text x="16" y="188" fill="#F4F4F1" class="mono" font-size="13.5" font-weight="700">modules/</text>
-    <text x="92" y="188" fill="#6D717E" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12">Tier 2 · opened on demand</text>
-
-    <rect x="16" y="202" width="108" height="24" rx="5" fill="#0D0E11" stroke="#262933" stroke-width="1"/>
-    <text x="70" y="218" text-anchor="middle" fill="#A4A7B2" class="mono" font-size="11.5">engineering.md</text>
-
-    <rect x="132" y="202" width="84" height="24" rx="5" fill="#0D0E11" stroke="#262933" stroke-width="1"/>
-    <text x="174" y="218" text-anchor="middle" fill="#A4A7B2" class="mono" font-size="11.5">visual/</text>
-
-    <rect x="224" y="202" width="96" height="24" rx="5" fill="#0D0E11" stroke="#262933" stroke-width="1"/>
-    <text x="272" y="218" text-anchor="middle" fill="#A4A7B2" class="mono" font-size="11.5">writing.md</text>
-
-    <text x="16" y="244" fill="#6D717E" class="mono" font-size="11">when: triggers + 1-line inline: axioms</text>
+  <g transform="translate(577.5 318)">
+    <path d="M0 0H108L132 24V224H0Z" fill="#161B22" stroke="#3B414D" stroke-width="2" stroke-linejoin="miter"/>
+    <path d="M108 0V24H132" stroke="#3B414D" stroke-width="2"/>
+    <rect x="18" y="38" width="84" height="10" fill="#5A6170"/>
+    <rect x="18" y="60" width="56" height="10" fill="#5A6170"/>
+    <rect x="-1" y="84" width="134" height="56" fill="#E85D3F"/>
+    <rect x="18" y="100" width="80" height="8" fill="#0D0E11" fill-opacity="0.82"/>
+    <rect x="18" y="116" width="52" height="8" fill="#0D0E11" fill-opacity="0.82"/>
+    <rect x="18" y="158" width="96" height="10" fill="#5A6170"/>
+    <rect x="18" y="180" width="70" height="10" fill="#5A6170"/>
+    <rect x="18" y="202" width="40" height="10" fill="#5A6170"/>
+    <text x="66" y="259" text-anchor="middle" fill="#F4F4F1" class="sans" font-size="19" font-weight="600">Codex</text>
   </g>
-
-  <!-- Connectors: Left -> Center Mark frame edge (x=454) -->
-  <path d="M360 158 C406 158 406 200 454 200" stroke="#E85D3F" stroke-width="2.5" fill="none" stroke-linecap="round"/>
-  <path d="M360 294 C410 294 410 200 454 200" stroke="#555A6B" stroke-width="2" stroke-dasharray="5 5" fill="none" stroke-linecap="round"/>
-  <circle cx="360" cy="158" r="3.5" fill="#E85D3F"/>
-  <circle cx="360" cy="294" r="3.5" fill="#555A6B"/>
-  <circle cx="454" cy="200" r="3.5" fill="#E85D3F"/>
-
-  <!-- Center interlocking onefold mark (frame x=454..582, y=136..264) -->
-  <g transform="translate(462, 144)">
-    <rect x="-8" y="-8" width="128" height="128" rx="18" fill="#0D0E11" stroke="#383C4A" stroke-width="1.5"/>
-    <path d="M12 12H68V34H34V68H12Z" fill="#F4F4F1"/>
-    <path d="M100 100H44V78H78V44H100Z" fill="#F4F4F1"/>
-    <rect x="40" y="40" width="32" height="32" fill="#E85D3F"/>
+  <g transform="translate(725 318)">
+    <path d="M0 0H108L132 24V224H0Z" fill="#161B22" stroke="#3B414D" stroke-width="2" stroke-linejoin="miter"/>
+    <path d="M108 0V24H132" stroke="#3B414D" stroke-width="2"/>
+    <rect x="18" y="38" width="48" height="10" fill="#5A6170"/>
+    <rect x="18" y="60" width="96" height="10" fill="#5A6170"/>
+    <rect x="-1" y="84" width="134" height="56" fill="#E85D3F"/>
+    <rect x="18" y="100" width="80" height="8" fill="#0D0E11" fill-opacity="0.82"/>
+    <rect x="18" y="116" width="52" height="8" fill="#0D0E11" fill-opacity="0.82"/>
+    <rect x="18" y="158" width="72" height="10" fill="#5A6170"/>
+    <text x="66" y="259" text-anchor="middle" fill="#F4F4F1" class="sans" font-size="19" font-weight="600">OpenCode</text>
   </g>
-  <circle cx="582" cy="200" r="3.5" fill="#E85D3F"/>
-  <text x="518" y="290" text-anchor="middle" fill="#F4F4F1" class="mono" font-size="12.5" font-weight="700">onefold install</text>
-  <text x="518" y="308" text-anchor="middle" fill="#6D717E" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12">splices markers only</text>
-
-  <!-- Connectors: Center frame edge (x=582) -> Five Targets -->
-  <path d="M582 200 C632 200 632 102 682 102" stroke="#E85D3F" stroke-width="2" fill="none" stroke-linecap="round"/>
-  <circle cx="682" cy="102" r="3.5" fill="#E85D3F"/>
-  <path d="M582 200 C632 200 632 156 682 156" stroke="#E85D3F" stroke-width="2" fill="none" stroke-linecap="round"/>
-  <circle cx="682" cy="156" r="3.5" fill="#E85D3F"/>
-  <path d="M582 200 C632 200 632 210 682 210" stroke="#E85D3F" stroke-width="2" fill="none" stroke-linecap="round"/>
-  <circle cx="682" cy="210" r="3.5" fill="#E85D3F"/>
-  <path d="M582 200 C632 200 632 264 682 264" stroke="#E85D3F" stroke-width="2" fill="none" stroke-linecap="round"/>
-  <circle cx="682" cy="264" r="3.5" fill="#E85D3F"/>
-  <path d="M582 200 C632 200 632 318 682 318" stroke="#E85D3F" stroke-width="2" fill="none" stroke-linecap="round"/>
-  <circle cx="682" cy="318" r="3.5" fill="#E85D3F"/>
-
-  <!-- Right column: 5 native agent files -->
-  <g transform="translate(690, 80)">
-    <rect x="0" y="0" width="486" height="44" rx="8" fill="#14161B" stroke="#262933" stroke-width="1.5"/>
-    <rect x="14" y="12" width="3" height="20" rx="1.5" fill="#4A4E5C"/>
-    <text x="26" y="20" fill="#F4F4F1" class="mono" font-size="13" font-weight="600">~/.codex/AGENTS.md</text>
-    <text x="26" y="35" fill="#6D717E" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5">Codex · your existing lines stay untouched</text>
-    <rect x="334" y="8" width="142" height="28" rx="6" fill="rgba(232,93,63,0.13)" stroke="rgba(232,93,63,0.60)" stroke-width="1.2"/>
-    <rect x="339" y="13" width="3.5" height="18" rx="1.75" fill="#E85D3F"/>
-    <text x="409" y="26" text-anchor="middle" fill="#F28B73" class="mono" font-size="11" font-weight="600">&lt;!-- onefold --&gt;</text>
+  <g transform="translate(872.5 318)">
+    <path d="M0 0H108L132 24V224H0Z" fill="#161B22" stroke="#3B414D" stroke-width="2" stroke-linejoin="miter"/>
+    <path d="M108 0V24H132" stroke="#3B414D" stroke-width="2"/>
+    <rect x="18" y="38" width="96" height="10" fill="#5A6170"/>
+    <rect x="18" y="60" width="72" height="10" fill="#5A6170"/>
+    <rect x="-1" y="84" width="134" height="56" fill="#E85D3F"/>
+    <rect x="18" y="100" width="80" height="8" fill="#0D0E11" fill-opacity="0.82"/>
+    <rect x="18" y="116" width="52" height="8" fill="#0D0E11" fill-opacity="0.82"/>
+    <rect x="18" y="158" width="60" height="10" fill="#5A6170"/>
+    <rect x="18" y="180" width="92" height="10" fill="#5A6170"/>
+    <text x="66" y="259" text-anchor="middle" fill="#F4F4F1" class="sans" font-size="19" font-weight="600">Antigravity</text>
   </g>
-  <g transform="translate(690, 134)">
-    <rect x="0" y="0" width="486" height="44" rx="8" fill="#14161B" stroke="#262933" stroke-width="1.5"/>
-    <rect x="14" y="12" width="3" height="20" rx="1.5" fill="#4A4E5C"/>
-    <text x="26" y="20" fill="#F4F4F1" class="mono" font-size="13" font-weight="600">~/.claude/CLAUDE.md</text>
-    <text x="26" y="35" fill="#6D717E" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5">Claude Code · your existing lines stay untouched</text>
-    <rect x="334" y="8" width="142" height="28" rx="6" fill="rgba(232,93,63,0.13)" stroke="rgba(232,93,63,0.60)" stroke-width="1.2"/>
-    <rect x="339" y="13" width="3.5" height="18" rx="1.75" fill="#E85D3F"/>
-    <text x="409" y="26" text-anchor="middle" fill="#F28B73" class="mono" font-size="11" font-weight="600">&lt;!-- onefold --&gt;</text>
-  </g>
-  <g transform="translate(690, 188)">
-    <rect x="0" y="0" width="486" height="44" rx="8" fill="#14161B" stroke="#262933" stroke-width="1.5"/>
-    <rect x="14" y="12" width="3" height="20" rx="1.5" fill="#4A4E5C"/>
-    <text x="26" y="20" fill="#F4F4F1" class="mono" font-size="13" font-weight="600">~/.config/opencode/AGENTS.md</text>
-    <text x="26" y="35" fill="#6D717E" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5">OpenCode · your existing lines stay untouched</text>
-    <rect x="334" y="8" width="142" height="28" rx="6" fill="rgba(232,93,63,0.13)" stroke="rgba(232,93,63,0.60)" stroke-width="1.2"/>
-    <rect x="339" y="13" width="3.5" height="18" rx="1.75" fill="#E85D3F"/>
-    <text x="409" y="26" text-anchor="middle" fill="#F28B73" class="mono" font-size="11" font-weight="600">&lt;!-- onefold --&gt;</text>
-  </g>
-  <g transform="translate(690, 242)">
-    <rect x="0" y="0" width="486" height="44" rx="8" fill="#14161B" stroke="#262933" stroke-width="1.5"/>
-    <rect x="14" y="12" width="3" height="20" rx="1.5" fill="#4A4E5C"/>
-    <text x="26" y="20" fill="#F4F4F1" class="mono" font-size="13" font-weight="600">~/.gemini/config/AGENTS.md</text>
-    <text x="26" y="35" fill="#6D717E" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5">Antigravity · your existing lines stay untouched</text>
-    <rect x="334" y="8" width="142" height="28" rx="6" fill="rgba(232,93,63,0.13)" stroke="rgba(232,93,63,0.60)" stroke-width="1.2"/>
-    <rect x="339" y="13" width="3.5" height="18" rx="1.75" fill="#E85D3F"/>
-    <text x="409" y="26" text-anchor="middle" fill="#F28B73" class="mono" font-size="11" font-weight="600">&lt;!-- onefold --&gt;</text>
-  </g>
-  <g transform="translate(690, 296)">
-    <rect x="0" y="0" width="486" height="44" rx="8" fill="#14161B" stroke="#262933" stroke-width="1.5"/>
-    <rect x="14" y="12" width="3" height="20" rx="1.5" fill="#4A4E5C"/>
-    <text x="26" y="20" fill="#F4F4F1" class="mono" font-size="13" font-weight="600">~/.grok/GROK.md</text>
-    <text x="26" y="35" fill="#6D717E" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5">Grok Build · your existing lines stay untouched</text>
-    <rect x="334" y="8" width="142" height="28" rx="6" fill="rgba(232,93,63,0.13)" stroke="rgba(232,93,63,0.60)" stroke-width="1.2"/>
-    <rect x="339" y="13" width="3.5" height="18" rx="1.75" fill="#E85D3F"/>
-    <text x="409" y="26" text-anchor="middle" fill="#F28B73" class="mono" font-size="11" font-weight="600">&lt;!-- onefold --&gt;</text>
+  <g transform="translate(1020 318)">
+    <path d="M0 0H108L132 24V224H0Z" fill="#161B22" stroke="#3B414D" stroke-width="2" stroke-linejoin="miter"/>
+    <path d="M108 0V24H132" stroke="#3B414D" stroke-width="2"/>
+    <rect x="18" y="38" width="72" height="10" fill="#5A6170"/>
+    <rect x="18" y="60" width="40" height="10" fill="#5A6170"/>
+    <rect x="-1" y="84" width="134" height="56" fill="#E85D3F"/>
+    <rect x="18" y="100" width="80" height="8" fill="#0D0E11" fill-opacity="0.82"/>
+    <rect x="18" y="116" width="52" height="8" fill="#0D0E11" fill-opacity="0.82"/>
+    <rect x="18" y="158" width="88" height="10" fill="#5A6170"/>
+    <rect x="18" y="180" width="64" height="10" fill="#5A6170"/>
+    <rect x="18" y="202" width="48" height="10" fill="#5A6170"/>
+    <text x="66" y="259" text-anchor="middle" fill="#F4F4F1" class="sans" font-size="19" font-weight="600">Grok Build</text>
   </g>
 
-  <!-- Bottom legend & signature -->
-  <line x1="24" y1="356" x2="1176" y2="356" stroke="#262933" stroke-width="1"/>
-  <rect x="24" y="369" width="10" height="10" rx="2" fill="#4A4E5C"/>
-  <text x="41" y="378" fill="#A4A7B2" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.5">Your existing rules (untouched)</text>
-  <rect x="246" y="369" width="10" height="10" rx="2" fill="#E85D3F"/>
-  <text x="263" y="378" fill="#A4A7B2" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.5">What onefold writes</text>
-  <text x="1176" y="378" text-anchor="end" fill="#6D717E" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="600">Your rules travel. Your existing files stay yours.</text>
+  <!-- Legend -->
+  <rect x="430" y="610" width="14" height="14" fill="#5A6170"/>
+  <text x="454" y="623" fill="#9EA4B0" class="sans" font-size="17">What you already wrote stays put</text>
+  <rect x="790" y="610" width="14" height="14" fill="#E85D3F"/>
+  <text x="814" y="623" fill="#9EA4B0" class="sans" font-size="17">What onefold adds, same in every file</text>
 </svg>
