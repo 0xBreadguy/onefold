@@ -1222,3 +1222,377 @@ fn reference_symlink_cycle_and_symlinked_root_fail_closed() {
             .contains("symlink allowed root")
     );
 }
+
+#[test]
+fn override_backups_conflict_hints_and_no_bogus_first_touch_backups() {
+    let tmp = TempDir::new().unwrap();
+    let home = tmp.path();
+    seed_runtime_dirs(home, &[".codex"]);
+
+    assert!(run_kith(home, &["init", "--examples"]).status.success());
+    assert!(run_kith(home, &["install", "--apply"]).status.success());
+
+    // Codex file was created from scratch by kith -> no first-touch backup should exist.
+    let backups_dir = home.join(".local/share/kith/backups");
+    assert!(
+        !backups_dir.exists() || fs::read_dir(&backups_dir).unwrap().count() == 0,
+        "kith-created file should not trigger a bogus first-touch backup"
+    );
+
+    // Edit core.md and reinstall: still no bogus first-touch backup for kith-created file.
+    fs::write(home.join(".config/kith/core.md"), "# Core v2\n").unwrap();
+    assert!(run_kith(home, &["install", "--apply"]).status.success());
+    assert!(
+        !backups_dir.exists() || fs::read_dir(&backups_dir).unwrap().count() == 0,
+        "second install onto kith-created file must not create a bogus backup"
+    );
+
+    // Tamper inside managed block -> install conflict hint must mention --adopt, never --force.
+    let codex_file = home.join(".codex/AGENTS.md");
+    let tampered_target = fs::read_to_string(&codex_file)
+        .unwrap()
+        .replace("# Core v2", "# Hand Edited Core");
+    fs::write(&codex_file, &tampered_target).unwrap();
+
+    let blocked = run_kith(home, &["install", "--json"]);
+    assert_eq!(blocked.status.code(), Some(1));
+    let blocked_json: serde_json::Value = serde_json::from_slice(&blocked.stdout).unwrap();
+    let hint = blocked_json["error"]["hint"].as_str().unwrap();
+    assert!(hint.contains("--adopt"));
+    assert!(!hint.contains("--force"));
+
+    // Adopting saves a fresh override backup with the exact hand-edited bytes.
+    let adopted = run_kith(home, &["install", "--adopt", "--apply", "--json"]);
+    assert!(adopted.status.success(), "stdout: {}", stdout_str(&adopted));
+    let adopted_json: serde_json::Value = serde_json::from_slice(&adopted.stdout).unwrap();
+    let ob = adopted_json["override_backups"].as_array().unwrap();
+    assert_eq!(ob.len(), 1);
+    let saved_path = PathBuf::from(ob[0]["backup_path"].as_str().unwrap());
+    assert_eq!(fs::read_to_string(&saved_path).unwrap(), tampered_target);
+
+    // Tamper again in the same second and uninstall --force -> hint mentions --force and saves another distinct backup.
+    let tampered_again = fs::read_to_string(&codex_file)
+        .unwrap()
+        .replace("# Core v2", "# Second Hand Edit");
+    fs::write(&codex_file, &tampered_again).unwrap();
+
+    let un_blocked = run_kith(home, &["uninstall", "--json"]);
+    assert_eq!(un_blocked.status.code(), Some(1));
+    let un_blocked_json: serde_json::Value = serde_json::from_slice(&un_blocked.stdout).unwrap();
+    let un_hint = un_blocked_json["error"]["hint"].as_str().unwrap();
+    assert!(un_hint.contains("--force"));
+    assert!(!un_hint.contains("--adopt"));
+
+    let un_forced = run_kith(home, &["uninstall", "--force", "--apply", "--json"]);
+    assert!(
+        un_forced.status.success(),
+        "stdout: {}",
+        stdout_str(&un_forced)
+    );
+    let un_forced_json: serde_json::Value = serde_json::from_slice(&un_forced.stdout).unwrap();
+    let un_ob = un_forced_json["override_backups"].as_array().unwrap();
+    assert_eq!(un_ob.len(), 1);
+    let saved_path_2 = PathBuf::from(un_ob[0]["backup_path"].as_str().unwrap());
+    assert_ne!(saved_path, saved_path_2);
+    assert_eq!(fs::read_to_string(&saved_path_2).unwrap(), tampered_again);
+    assert_eq!(fs::read_to_string(&saved_path).unwrap(), tampered_target);
+}
+
+#[test]
+fn install_diff_covers_module_body_edits_asset_conflicts_and_manifest_refresh() {
+    let tmp = TempDir::new().unwrap();
+    let home = tmp.path();
+    seed_runtime_dirs(home, &[".codex"]);
+
+    assert!(run_kith(home, &["init", "--examples"]).status.success());
+    assert!(run_kith(home, &["install", "--apply"]).status.success());
+
+    // 1. Body-only module edit (frontmatter unchanged) must show up in `install --diff`.
+    let writing_src = home.join(".config/kith/modules/writing.md");
+    let mut writing = fs::read_to_string(&writing_src).unwrap();
+    writing.push_str("\n- Extra body rule for diff coverage.\n");
+    fs::write(&writing_src, &writing).unwrap();
+
+    let diff_out = run_kith(home, &["install", "--diff", "--json"]);
+    assert!(
+        diff_out.status.success(),
+        "stdout: {}",
+        stdout_str(&diff_out)
+    );
+    let diff_json: serde_json::Value = serde_json::from_slice(&diff_out.stdout).unwrap();
+    assert_eq!(diff_json["has_changes"], true);
+    assert_eq!(diff_json["has_conflicts"], false);
+    let writing_asset = diff_json["assets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["key"] == "writing")
+        .unwrap();
+    assert_eq!(writing_asset["status"], "update");
+    assert!(
+        writing_asset["diff"]
+            .as_str()
+            .unwrap()
+            .contains("+- Extra body rule for diff coverage.")
+    );
+    assert!(run_kith(home, &["install", "--apply"]).status.success());
+
+    // 2. Tampered installed asset must report `has_conflicts: true` and exit 1 in `install --diff`.
+    let writing_installed = home.join(".local/share/kith/modules/writing.md");
+    fs::write(&writing_installed, "tampered on disk\n").unwrap();
+    let asset_conflict_diff = run_kith(home, &["install", "--diff", "--json"]);
+    assert_eq!(asset_conflict_diff.status.code(), Some(1));
+    let ac_json: serde_json::Value = serde_json::from_slice(&asset_conflict_diff.stdout).unwrap();
+    assert_eq!(ac_json["ok"], false);
+    assert_eq!(ac_json["has_conflicts"], true);
+    assert!(
+        ac_json["assets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|a| a["key"] == "writing" && a["status"] == "tampered_conflict")
+    );
+    // Adopt restores cleanly and saves an override backup of the tampered asset.
+    let adopt_asset = run_kith(home, &["install", "--adopt", "--apply", "--json"]);
+    assert!(adopt_asset.status.success());
+    let adopt_asset_json: serde_json::Value = serde_json::from_slice(&adopt_asset.stdout).unwrap();
+    assert_eq!(
+        adopt_asset_json["override_backups"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+
+    // 3. Manifest comment-only edit changes input_sha256: doctor drifts and install/diff agree has_changes=true.
+    let manifest_path = home.join(".config/kith/kith.toml");
+    let mut manifest = fs::read_to_string(&manifest_path).unwrap();
+    manifest.push_str("# harmless comment\n");
+    fs::write(&manifest_path, &manifest).unwrap();
+
+    assert_eq!(run_kith(home, &["doctor"]).status.code(), Some(1));
+    let prev = run_kith(home, &["install", "--json"]);
+    let prev_json: serde_json::Value = serde_json::from_slice(&prev.stdout).unwrap();
+    assert_eq!(prev_json["has_changes"], true);
+    assert_eq!(prev_json["receipts_refresh_needed"], true);
+    let mdiff = run_kith(home, &["install", "--diff", "--json"]);
+    let mdiff_json: serde_json::Value = serde_json::from_slice(&mdiff.stdout).unwrap();
+    assert_eq!(mdiff_json["has_changes"], true);
+    assert_eq!(mdiff_json["receipts_refresh_needed"], true);
+    assert!(run_kith(home, &["install", "--apply"]).status.success());
+    assert!(run_kith(home, &["doctor"]).status.success());
+
+    // 4. Retired asset that was already deleted on disk drops its orphaned receipt cleanly.
+    fs::remove_file(&writing_src).unwrap();
+    fs::remove_file(&writing_installed).unwrap();
+    assert_eq!(run_kith(home, &["doctor"]).status.code(), Some(1));
+    assert!(run_kith(home, &["install", "--apply"]).status.success());
+    assert!(run_kith(home, &["doctor"]).status.success());
+}
+
+#[test]
+fn runtime_typo_detection_host_toml_strictness_and_warnings_surface() {
+    let tmp = TempDir::new().unwrap();
+    let home = tmp.path();
+    seed_runtime_dirs(home, &[".codex", ".claude"]);
+    assert!(run_kith(home, &["init"]).status.success());
+
+    // Module typo `[claud]` fails closed with a spelling suggestion instead of silently targeting 0 runtimes.
+    let mod_path = home.join(".config/kith/modules/bad.md");
+    fs::write(
+        &mod_path,
+        "---\nwhen: Testing typo\nruntimes: [claud]\n---\n\n# Body\n",
+    )
+    .unwrap();
+    let bad = run_kith(home, &["install", "--json"]);
+    assert_eq!(bad.status.code(), Some(1));
+    let bad_json: serde_json::Value = serde_json::from_slice(&bad.stdout).unwrap();
+    assert_eq!(bad_json["error"]["kind"], "config");
+    assert!(
+        bad_json["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("did you mean `claude`")
+    );
+
+    // Trailing non-comment garbage after `]` is rejected.
+    fs::write(
+        &mod_path,
+        "---\nwhen: Testing trailing garbage\nruntimes: [codex] garbage\n---\n\n# Body\n",
+    )
+    .unwrap();
+    assert_eq!(run_kith(home, &["install"]).status.code(), Some(1));
+
+    // All-unknown non-typo runtime list fails instead of silently dropping the module everywhere.
+    fs::write(
+        &mod_path,
+        "---\nwhen: Testing unknown only\nruntimes: [future-only]\n---\n\n# Body\n",
+    )
+    .unwrap();
+    let zero = run_kith(home, &["install", "--json"]);
+    assert_eq!(zero.status.code(), Some(1));
+    assert!(stdout_str(&zero).contains("no recognized runtimes"));
+
+    // Mixed known + future runtime succeeds and surfaces warnings in BOTH `install` and `why`.
+    fs::write(
+        &mod_path,
+        "---\nwhen: Testing forward compat\nruntimes: [codex, future-runtime]\n---\n\n# Body\n",
+    )
+    .unwrap();
+    let ok_install = run_kith(home, &["install", "--json"]);
+    assert!(ok_install.status.success());
+    let ok_json: serde_json::Value = serde_json::from_slice(&ok_install.stdout).unwrap();
+    assert!(
+        ok_json["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|w| w.as_str().unwrap().contains("future-runtime"))
+    );
+    let ok_why = run_kith(
+        home,
+        &["why", "--runtime", "codex", "--json", "forward compat"],
+    );
+    assert!(ok_why.status.success());
+    let why_json: serde_json::Value = serde_json::from_slice(&ok_why.stdout).unwrap();
+    assert!(
+        why_json["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|w| w.as_str().unwrap().contains("future-runtime"))
+    );
+
+    // host.toml rejects ANY unknown runtime (even non-typo future names) because it is host-local.
+    let host_toml = home.join(".local/share/kith/host.toml");
+    fs::create_dir_all(host_toml.parent().unwrap()).unwrap();
+    fs::write(&host_toml, "skip_runtimes = [\"grock\"]\n").unwrap();
+    let bad_host = run_kith(home, &["install", "--json"]);
+    assert_eq!(bad_host.status.code(), Some(1));
+    assert!(stdout_str(&bad_host).contains("did you mean 'grok'"));
+}
+
+#[cfg(unix)]
+#[test]
+fn init_next_steps_bridge_receipts_and_unowned_bridge_retention() {
+    use std::os::unix::fs::symlink;
+
+    let tmp = TempDir::new().unwrap();
+    let home = tmp.path();
+    seed_runtime_dirs(home, &[".gemini/config"]);
+    let ag_profile_cfg = home.join(".t3/userdata/providers/antigravity/prof1/config");
+    fs::create_dir_all(&ag_profile_cfg).unwrap();
+
+    // `kith init` numbered steps include `kith t3 link-antigravity --apply` when unlinked homes exist.
+    let init_out = run_kith(home, &["init"]);
+    assert!(init_out.status.success());
+    let init_txt = stdout_str(&init_out);
+    assert!(
+        init_txt.contains("5. Link T3 Antigravity homes:     kith t3 link-antigravity --apply")
+    );
+    assert!(init_txt.contains("6. Verify live state:             kith doctor"));
+
+    // Standalone `t3 link-antigravity --apply` refuses to create a dangling symlink before install.
+    let early_link = run_kith(home, &["t3", "link-antigravity", "--apply", "--json"]);
+    assert_eq!(early_link.status.code(), Some(1));
+    assert!(stdout_str(&early_link).contains("does not exist yet"));
+    assert!(!ag_profile_cfg.join("AGENTS.md").exists());
+
+    // After install, `t3 link-antigravity --apply` creates the link and records a bridge receipt.
+    assert!(run_kith(home, &["install", "--apply"]).status.success());
+    let linked = run_kith(home, &["t3", "link-antigravity", "--apply"]);
+    assert!(linked.status.success());
+    let link_path = ag_profile_cfg.join("AGENTS.md");
+    assert!(
+        fs::symlink_metadata(&link_path)
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
+
+    // Uninstall removes the kith-owned symlink AND the now-empty target file (no dangling symlink!).
+    assert!(run_kith(home, &["uninstall", "--apply"]).status.success());
+    assert!(fs::symlink_metadata(&link_path).is_err());
+    assert!(!home.join(".gemini/config/AGENTS.md").exists());
+
+    // Now simulate a pre-existing user-created (unowned) symlink: uninstall must NOT delete the symlink
+    // and must retain an empty regular file so the user symlink never dangles.
+    let shared_ag = home.join(".gemini/config/AGENTS.md");
+    symlink(&shared_ag, &link_path).unwrap();
+    assert!(run_kith(home, &["install", "--apply"]).status.success());
+    assert!(run_kith(home, &["uninstall", "--apply"]).status.success());
+    assert!(
+        fs::symlink_metadata(&link_path)
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
+    assert!(shared_ag.is_file());
+    assert_eq!(fs::read_to_string(&shared_ag).unwrap(), "");
+}
+
+#[cfg(unix)]
+#[test]
+fn unix_file_mode_crlf_preservation_and_doctor_shape_swap_check() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let tmp = TempDir::new().unwrap();
+    let home = tmp.path();
+    seed_runtime_dirs(home, &[".claude", ".codex"]);
+
+    let claude_path = home.join(".claude/CLAUDE.md");
+    let original = "# Personal Rules\r\n\r\nKeep CRLF and 0644 mode.\r\n";
+    fs::write(&claude_path, original).unwrap();
+    fs::set_permissions(&claude_path, fs::Permissions::from_mode(0o644)).unwrap();
+
+    assert!(run_kith(home, &["init", "--examples"]).status.success());
+    assert!(run_kith(home, &["install", "--apply"]).status.success());
+
+    let mode_after_install = fs::symlink_metadata(&claude_path)
+        .unwrap()
+        .permissions()
+        .mode()
+        & 0o777;
+    assert_eq!(mode_after_install, 0o644);
+    assert!(
+        fs::read_to_string(&claude_path)
+            .unwrap()
+            .starts_with(original)
+    );
+
+    // Uninstall restores exact CRLF bytes AND preserves 0644 permissions.
+    assert!(run_kith(home, &["uninstall", "--apply"]).status.success());
+    let mode_after_uninstall = fs::symlink_metadata(&claude_path)
+        .unwrap()
+        .permissions()
+        .mode()
+        & 0o777;
+    assert_eq!(mode_after_uninstall, 0o644);
+    assert_eq!(fs::read_to_string(&claude_path).unwrap(), original);
+
+    // Shape-swap doctor check: if a stray unreceipted file exists at the new shape path, doctor flags Conflict.
+    assert!(run_kith(home, &["install", "--apply"]).status.success());
+    let writing_file = home.join(".config/kith/modules/writing.md");
+    let writing_body = fs::read_to_string(&writing_file).unwrap();
+    fs::remove_file(&writing_file).unwrap();
+    fs::create_dir_all(home.join(".config/kith/modules/writing")).unwrap();
+    fs::write(
+        home.join(".config/kith/modules/writing/module.md"),
+        &writing_body,
+    )
+    .unwrap();
+    let stray_installed = home.join(".local/share/kith/modules/writing/module.md");
+    fs::create_dir_all(stray_installed.parent().unwrap()).unwrap();
+    fs::write(&stray_installed, &writing_body).unwrap();
+
+    let doc = run_kith(home, &["doctor", "--json"]);
+    assert_eq!(doc.status.code(), Some(1));
+    let doc_json: serde_json::Value = serde_json::from_slice(&doc.stdout).unwrap();
+    let writing_row = doc_json["assets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["key"] == "writing")
+        .unwrap();
+    assert_eq!(writing_row["health"], "conflict");
+}

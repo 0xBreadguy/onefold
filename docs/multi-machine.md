@@ -45,7 +45,7 @@ cargo install --locked --git https://github.com/0xBreadguy/kith
 ### How mixed versions coexist safely
 
 - **Monotonic schema guards:** Both `kith.toml` (`schema = 1`) and `receipts.json` (`schema = 1`) check `schema` first and refuse newer schemas with an explicit upgrade message—never silently miscompiling or downgrading state.
-- **Forward-compatible runtime lists:** Unknown runtime names in `kith.toml` or module `runtimes:` frontmatter are skipped with a warning rather than aborting older binaries.
+- **Forward-compatible runtime lists:** Unrecognized future runtime names in shared `kith.toml` or module `runtimes:` frontmatter are skipped with a warning (as long as at least one recognized runtime remains), while likely typos (such as `claud`) and any unknown runtime in machine-local `host.toml` fail closed immediately.
 - **Fail-closed atomic delivery:** Because `kith` renders and validates everything before writing atomically, an older machine that encounters unsupported future syntax keeps its last known-good install untouched until upgraded.
 - **Upgrade rule:** Upgrade `kith` binaries across machines in any order. Adopt new manifest keys or frontmatter syntax only after `kith doctor --json` shows every machine has upgraded.
 

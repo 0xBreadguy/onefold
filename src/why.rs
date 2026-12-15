@@ -15,6 +15,9 @@ const STOP_WORDS: &[&str] = &[
     "the", "and", "for", "with", "this", "that", "from", "into", "when", "your", "our", "are",
     "was", "were", "have", "has", "had", "will", "would", "should", "could", "can", "may", "not",
     "but", "all", "any", "only", "make", "use", "using", "about", "just", "some", "new", "one",
+    "in", "to", "of", "on", "at", "is", "it", "as", "by", "an", "or", "be", "if", "we", "do", "so",
+    "no", "my", "me", "us", "up", "am", "how", "what", "which", "its", "you", "also", "then",
+    "than", "does", "did", "need", "want", "please",
 ];
 
 #[derive(Debug, Clone, Serialize)]
@@ -77,6 +80,8 @@ pub struct WhyReport {
     pub query_terms: Vec<String>,
     pub runtimes: Vec<WhyRuntimeReport>,
     pub skipped_runtimes: Vec<SkippedRuntime>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
 }
 
 impl WhyReport {
@@ -184,6 +189,13 @@ impl WhyReport {
                 for w in &rt.warnings {
                     out.push_str(&format!("    ! {w}\n"));
                 }
+            }
+        }
+
+        if !self.warnings.is_empty() {
+            out.push_str("\nwarnings:\n");
+            for w in &self.warnings {
+                out.push_str(&format!("  ! {w}\n"));
             }
         }
 
@@ -310,8 +322,14 @@ pub fn run_why(
         if let Some(doc_row) = doctor.targets.iter().find(|t| t.runtime == row.runtime) {
             if doc_row.health != TargetHealth::Ok {
                 overall_ok = false;
+                let action_hint = match doc_row.health {
+                    TargetHealth::Tampered | TargetHealth::Conflict => {
+                        "inspect with `kith doctor` / `kith install --diff`"
+                    }
+                    _ => "run `kith doctor` / `kith install --apply`",
+                };
                 warnings.push(format!(
-                    "live install state is `{}` — run `kith doctor` / `kith install --apply`",
+                    "live install state is `{}` — {action_hint}",
                     doc_row.health.as_str()
                 ));
             }
@@ -368,6 +386,7 @@ pub fn run_why(
         query_terms,
         runtimes,
         skipped_runtimes: target_plan.skipped.clone(),
+        warnings: bundle.warnings.clone(),
     })
 }
 
@@ -441,5 +460,22 @@ mod tests {
         );
         assert!(hits.contains(&"ui".to_string()));
         assert!(hits.contains(&"layout".to_string()));
+    }
+
+    #[test]
+    fn ignores_two_letter_filler_words_while_keeping_short_technical_terms() {
+        let q = tokenize("fix a typo in CI");
+        assert_eq!(q, vec!["fix", "typo", "ci"]);
+
+        let filler_only = tokenize("in to of on at is it or by as an be if");
+        assert!(filler_only.is_empty());
+
+        let kith_hits = match_module(
+            &q,
+            "kith",
+            "Updating global agent rules, modules, or byte budgets",
+            Some("Edit shared judgment in ~/.config/kith/ and run kith install --apply."),
+        );
+        assert!(kith_hits.is_empty());
     }
 }

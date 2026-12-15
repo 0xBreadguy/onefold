@@ -677,30 +677,49 @@ fn check_asset(
             TargetHealth::Conflict
         }
         Ok(None) => {
-            findings.push("installed asset missing; run `kith install --apply`".into());
+            if let Some(r) = rec
+                && r.install_path != install_path
+            {
+                findings.push(format!(
+                    "module asset moved from {} to {}; run `kith install --apply`",
+                    r.install_path.display(),
+                    install_path.display()
+                ));
+            } else {
+                findings.push("installed asset missing; run `kith install --apply`".into());
+            }
             TargetHealth::Missing
         }
-        Ok(Some(bytes)) => {
-            let on_disk_sha = hash_asset_bytes(&bytes, is_binary);
-            match rec {
-                None => {
-                    findings.push("installed asset has no receipt".into());
-                    TargetHealth::Conflict
-                }
-                Some(r) if on_disk_sha != r.sha256 => {
+        Ok(Some(bytes)) => match rec {
+            None => {
+                findings.push("installed asset has no receipt".into());
+                TargetHealth::Conflict
+            }
+            Some(r) if r.install_path != install_path => {
+                findings.push(format!(
+                    "existing file at moved module path {} has no receipt (previous receipt points to {})",
+                    install_path.display(),
+                    r.install_path.display()
+                ));
+                TargetHealth::Conflict
+            }
+            Some(r) => {
+                let on_disk_for_receipt = hash_asset_bytes(&bytes, r.is_binary);
+                let on_disk_for_desired = hash_asset_bytes(&bytes, is_binary);
+                if on_disk_for_receipt != r.sha256 {
                     findings.push("installed asset was edited externally".into());
                     TargetHealth::Tampered
-                }
-                Some(r) if r.sha256 != expected_sha => {
+                } else if on_disk_for_desired != expected_sha || r.is_binary != is_binary {
                     findings.push(
                         "source asset changed since last install; run `kith install --apply`"
                             .into(),
                     );
                     TargetHealth::Outdated
+                } else {
+                    TargetHealth::Ok
                 }
-                Some(_) => TargetHealth::Ok,
             }
-        }
+        },
     };
     AssetDoctorRow {
         key,

@@ -175,11 +175,55 @@ pub fn atomic_write(target: &Path, bytes: &[u8], unix_mode: u32) -> Result<()> {
     Ok(())
 }
 
-/// Save a first-touch backup of an existing file under `backups_dir`.
+/// Read Unix permission bits (`mode & 0o777`) of an existing regular file without following symlinks.
+pub fn read_unix_mode(path: &Path) -> Result<Option<u32>> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        match fs::symlink_metadata(path) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(KithError::io(path, e)),
+            Ok(meta) => {
+                if meta.is_file() {
+                    Ok(Some(meta.permissions().mode() & 0o777))
+                } else {
+                    Ok(None)
+                }
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+        Ok(None)
+    }
+}
+
+/// Save a first-touch backup of an existing file under `backups_dir` without clobbering existing backups.
 pub fn save_first_touch_backup(
     backups_dir: &Path,
     runtime_slug: &str,
     filename: &str,
+    original_bytes: &[u8],
+) -> Result<PathBuf> {
+    save_unique_backup(backups_dir, runtime_slug, filename, "bak", original_bytes)
+}
+
+/// Save an override backup before an `--adopt` or `--force` mutation replaces/deletes external edits.
+pub fn save_override_backup(
+    backups_dir: &Path,
+    slug: &str,
+    filename: &str,
+    original_bytes: &[u8],
+) -> Result<PathBuf> {
+    save_unique_backup(backups_dir, slug, filename, "override.bak", original_bytes)
+}
+
+fn save_unique_backup(
+    backups_dir: &Path,
+    slug: &str,
+    filename: &str,
+    ext: &str,
     original_bytes: &[u8],
 ) -> Result<PathBuf> {
     create_private_dir_all(backups_dir)?;
@@ -187,10 +231,41 @@ pub fn save_first_touch_backup(
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs();
-    let backup_name = format!("{ts}-{runtime_slug}-{filename}.bak");
-    let backup_path = backups_dir.join(backup_name);
-    atomic_write(&backup_path, original_bytes, 0o600)?;
-    Ok(backup_path)
+    let safe_filename = filename.replace(['/', '\\'], "__");
+
+    for attempt in 1u32..=10_000 {
+        let backup_name = if attempt == 1 {
+            format!("{ts}-{slug}-{safe_filename}.{ext}")
+        } else {
+            format!("{ts}-{slug}-{safe_filename}-{attempt}.{ext}")
+        };
+        let backup_path = backups_dir.join(backup_name);
+        let mut opts = OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        match opts.open(&backup_path) {
+            Ok(mut file) => {
+                file.write_all(original_bytes)
+                    .map_err(|e| KithError::io(&backup_path, e))?;
+                file.sync_all()
+                    .map_err(|e| KithError::io(&backup_path, e))?;
+                set_file_mode(&file, &backup_path, 0o600)?;
+                sync_parent_dir(backups_dir)?;
+                return Ok(backup_path);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(KithError::io(&backup_path, e)),
+        }
+    }
+
+    Err(KithError::Config(format!(
+        "could not allocate a unique backup filename in {}",
+        backups_dir.display()
+    )))
 }
 
 pub fn create_private_dir_all(path: &Path) -> Result<()> {

@@ -82,6 +82,62 @@ impl fmt::Display for RuntimeKind {
     }
 }
 
+pub const KNOWN_RUNTIME_ALIASES: &[(&str, &str)] = &[
+    ("codex", "codex"),
+    ("claude", "claude"),
+    ("claude-code", "claude"),
+    ("opencode", "opencode"),
+    ("antigravity", "antigravity"),
+    ("agy", "antigravity"),
+    ("grok", "grok"),
+    ("grok-build", "grok"),
+];
+
+/// Suggest a known runtime name when `raw` looks like a close typo (Damerau-Levenshtein
+/// distance 1, or <= 2 for targets of length >= 8). Non-typo future names return `None`.
+pub fn suggest_runtime_typo(raw: &str) -> Option<&'static str> {
+    let needle = raw.trim().to_ascii_lowercase();
+    if needle.is_empty() {
+        return None;
+    }
+    let mut best: Option<(usize, &'static str)> = None;
+    for &(alias, canonical) in KNOWN_RUNTIME_ALIASES {
+        let max_dist = if alias.len() >= 8 { 2 } else { 1 };
+        let dist = damerau_levenshtein(&needle, alias);
+        if dist > 0 && dist <= max_dist && best.is_none_or(|(b, _)| dist < b) {
+            best = Some((dist, canonical));
+        }
+    }
+    best.map(|(_, canonical)| canonical)
+}
+
+fn damerau_levenshtein(a: &str, b: &str) -> usize {
+    let a: Vec<char> = a.chars().collect();
+    let b: Vec<char> = b.chars().collect();
+    let n = a.len();
+    let m = b.len();
+    let mut dp = vec![vec![0usize; m + 1]; n + 1];
+    for (i, row) in dp.iter_mut().enumerate().take(n + 1) {
+        row[0] = i;
+    }
+    for (j, cell) in dp[0].iter_mut().enumerate().take(m + 1) {
+        *cell = j;
+    }
+    for i in 1..=n {
+        for j in 1..=m {
+            let cost = usize::from(a[i - 1] != b[j - 1]);
+            let mut val = (dp[i - 1][j] + 1)
+                .min(dp[i][j - 1] + 1)
+                .min(dp[i - 1][j - 1] + cost);
+            if i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1] {
+                val = val.min(dp[i - 2][j - 2] + 1);
+            }
+            dp[i][j] = val;
+        }
+    }
+    dp[n][m]
+}
+
 impl FromStr for RuntimeKind {
     type Err = KithError;
 
@@ -270,7 +326,8 @@ impl LoadedConfig {
         }
 
         let mut warnings = Vec::new();
-        let deduped = parse_lenient_runtimes(&raw_manifest.runtimes, &manifest_path, &mut warnings);
+        let deduped =
+            parse_lenient_runtimes(&raw_manifest.runtimes, &manifest_path, &mut warnings)?;
         if deduped.is_empty() {
             let hint = if raw_manifest.runtimes.is_empty() {
                 "manifest must enable at least one runtime in `runtimes`".to_string()
@@ -331,7 +388,7 @@ impl LoadedConfig {
                 )));
             }
             if let Some(ref rt_list) = host.runtimes {
-                let parsed = parse_lenient_runtimes(rt_list, &candidate_host_path, &mut warnings);
+                let parsed = parse_strict_runtimes(rt_list, &candidate_host_path, "runtimes")?;
                 if parsed.is_empty() {
                     return Err(KithError::Config(format!(
                         "host config {} must enable at least one known runtime in `runtimes`",
@@ -342,7 +399,7 @@ impl LoadedConfig {
             }
             if let Some(ref skip_list) = host.skip_runtimes {
                 host_skip_runtimes =
-                    parse_lenient_runtimes(skip_list, &candidate_host_path, &mut warnings);
+                    parse_strict_runtimes(skip_list, &candidate_host_path, "skip_runtimes")?;
             }
             if let Some(discover) = host.t3.discover {
                 manifest.t3.discover = discover;
@@ -488,7 +545,7 @@ fn parse_lenient_runtimes(
     raw_list: &[String],
     path: &Path,
     warnings: &mut Vec<String>,
-) -> Vec<RuntimeKind> {
+) -> Result<Vec<RuntimeKind>> {
     let mut seen = BTreeSet::new();
     let mut out = Vec::new();
     for raw in raw_list {
@@ -499,15 +556,56 @@ fn parse_lenient_runtimes(
                 }
             }
             Err(_) => {
+                let trimmed = raw.trim();
+                if let Some(suggestion) = suggest_runtime_typo(trimmed) {
+                    return Err(KithError::Config(format!(
+                        "unknown runtime '{}' in {} (did you mean '{}'?)",
+                        trimmed,
+                        path.display(),
+                        suggestion
+                    )));
+                }
                 warnings.push(format!(
                     "ignoring unknown runtime '{}' in {} (upgrade kith if this is a newer runtime)",
-                    raw.trim(),
+                    trimmed,
                     path.display()
                 ));
             }
         }
     }
-    out
+    Ok(out)
+}
+
+fn parse_strict_runtimes(
+    raw_list: &[String],
+    path: &Path,
+    field: &str,
+) -> Result<Vec<RuntimeKind>> {
+    let mut seen = BTreeSet::new();
+    let mut out = Vec::new();
+    for raw in raw_list {
+        match RuntimeKind::from_str(raw) {
+            Ok(rt) => {
+                if seen.insert(rt) {
+                    out.push(rt);
+                }
+            }
+            Err(_) => {
+                let trimmed = raw.trim();
+                let hint = if let Some(suggestion) = suggest_runtime_typo(trimmed) {
+                    format!("did you mean '{suggestion}'?")
+                } else {
+                    "expected one of: codex, claude, opencode, antigravity, grok".into()
+                };
+                return Err(KithError::Config(format!(
+                    "unknown runtime '{}' in {} `{field}` ({hint})",
+                    trimmed,
+                    path.display()
+                )));
+            }
+        }
+    }
+    Ok(out)
 }
 
 fn append_overlay_spec(
@@ -596,4 +694,18 @@ pub fn validate_module_id(name: &str) -> Result<()> {
         )));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn typo_suggestions_catch_near_misses_without_flagging_future_names() {
+        assert_eq!(suggest_runtime_typo("claud"), Some("claude"));
+        assert_eq!(suggest_runtime_typo("grock"), Some("grok"));
+        assert_eq!(suggest_runtime_typo("antigravtiy"), Some("antigravity"));
+        assert_eq!(suggest_runtime_typo("cody"), None);
+        assert_eq!(suggest_runtime_typo("future-runtime"), None);
+    }
 }

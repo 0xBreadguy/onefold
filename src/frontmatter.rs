@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 use std::path::Path;
 use std::str::FromStr;
 
-use crate::config::RuntimeKind;
+use crate::config::{RuntimeKind, suggest_runtime_typo};
 use crate::error::{KithError, Result};
 use crate::render::normalize_newlines;
 
@@ -190,9 +190,18 @@ fn parse_runtime_list(
     line_no: usize,
     warnings: &mut Vec<String>,
 ) -> Result<Vec<RuntimeKind>> {
-    // Strip optional inline `# comment` after `]`.
+    // Allow optional inline `# comment` after `]`, but reject non-comment trailing text.
     let before_comment = match raw.find(']') {
-        Some(end) => &raw[..=end],
+        Some(end) => {
+            let trailing = raw[end + 1..].trim();
+            if !trailing.is_empty() && !trailing.starts_with('#') {
+                return Err(KithError::Config(format!(
+                    "module {}:{line_no}: unexpected trailing content after `]` in `runtimes`: `{trailing}`",
+                    path.display()
+                )));
+            }
+            &raw[..=end]
+        }
         None => raw,
     };
     if !before_comment.starts_with('[') || !before_comment.ends_with(']') {
@@ -211,6 +220,7 @@ fn parse_runtime_list(
 
     let mut seen = BTreeSet::new();
     let mut out = Vec::new();
+    let mut unknown_tokens = Vec::new();
     for item in inner.split(',') {
         let token = item.trim().trim_matches(['"', '\'']);
         if token.is_empty() {
@@ -226,12 +236,26 @@ fn parse_runtime_list(
                 }
             }
             Err(_) => {
+                if let Some(suggestion) = suggest_runtime_typo(token) {
+                    return Err(KithError::Config(format!(
+                        "module {}:{line_no}: unknown runtime `{token}` in `runtimes` (did you mean `{suggestion}`?)",
+                        path.display()
+                    )));
+                }
+                unknown_tokens.push(token.to_string());
                 warnings.push(format!(
                     "module {}:{line_no}: ignoring unknown runtime `{token}` (upgrade kith if this is a newer runtime)",
                     path.display()
                 ));
             }
         }
+    }
+    if out.is_empty() {
+        return Err(KithError::Config(format!(
+            "module {}:{line_no}: no recognized runtimes in `runtimes` list ({}); check spelling or upgrade kith if this module targets a newer runtime",
+            path.display(),
+            unknown_tokens.join(", ")
+        )));
     }
     Ok(out)
 }

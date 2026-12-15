@@ -11,8 +11,10 @@ use kith::config::{LoadedConfig, RuntimeKind};
 use kith::doctor::{DoctorErrorReport, run_doctor};
 use kith::env::KithEnv;
 use kith::error::{CommandErrorDetail, CommandErrorReport, KithError};
+use kith::fs_safe::with_writer_lock;
 use kith::init::run_init;
 use kith::install::{UninstallReport, apply_install, diff_install, plan_install, uninstall};
+use kith::receipts::{BridgeLinkReceipt, ReceiptStore};
 use kith::render::render_bundle;
 use kith::t3::{BridgeAction, BridgeActionOutcome, link_antigravity_bridges};
 use kith::targets::resolve_targets;
@@ -402,15 +404,20 @@ fn run(cli: Cli) -> kith::error::Result<ExitCode> {
                 if applied.has_bridge_failures() {
                     return Ok(ExitCode::from(1));
                 }
-            } else if json {
-                write_json(&plan.to_report(false));
             } else {
-                write_stdout(&plan.format_preview(false));
+                if json {
+                    write_json(&plan.to_report(false));
+                } else {
+                    write_stdout(&plan.format_preview(false));
+                }
+                if plan.has_bridge_failures() {
+                    return Ok(ExitCode::from(1));
+                }
             }
             Ok(ExitCode::SUCCESS)
         }
         Commands::Uninstall(args) => {
-            let items = uninstall(&env, args.apply, args.force)?;
+            let outcome = uninstall(&env, args.apply, args.force)?;
             if json {
                 let report = UninstallReport {
                     report_schema: 1,
@@ -419,13 +426,14 @@ fn run(cli: Cli) -> kith::error::Result<ExitCode> {
                     os: std::env::consts::OS.to_string(),
                     ok: true,
                     applied: args.apply,
-                    has_changes: !items.is_empty(),
-                    items,
+                    has_changes: !outcome.items.is_empty(),
+                    items: outcome.items,
+                    override_backups: outcome.override_backups,
                 };
                 write_json(&report);
                 return Ok(ExitCode::SUCCESS);
             }
-            if items.is_empty() {
+            if outcome.items.is_empty() {
                 writeln_stdout("kith uninstall: nothing to remove");
                 return Ok(ExitCode::SUCCESS);
             }
@@ -437,12 +445,22 @@ fn run(cli: Cli) -> kith::error::Result<ExitCode> {
                     "preview — pass --apply to remove"
                 }
             ));
-            for item in &items {
+            for item in &outcome.items {
                 writeln_stdout(&format!(
                     "  - {}: {}",
                     item.path.display(),
                     item.description
                 ));
+            }
+            if !outcome.override_backups.is_empty() {
+                writeln_stdout("\n  override backups saved:");
+                for b in &outcome.override_backups {
+                    writeln_stdout(&format!(
+                        "    - {} -> {}",
+                        b.path.display(),
+                        b.backup_path.display()
+                    ));
+                }
             }
             Ok(ExitCode::SUCCESS)
         }
@@ -470,7 +488,31 @@ fn run(cli: Cli) -> kith::error::Result<ExitCode> {
                 } else {
                     env.t3_state_dir.clone()
                 };
-                let actions = link_antigravity_bridges(&env, &state_dir, apply)?;
+                let actions = if apply {
+                    with_writer_lock(&env.lock_path(), &env.data_dir, || {
+                        let actions = link_antigravity_bridges(&env, &state_dir, true, true)?;
+                        let mut receipts = ReceiptStore::load(&env.receipts_path())?;
+                        let mut recorded = false;
+                        for a in &actions {
+                            if a.outcome == BridgeActionOutcome::Linked {
+                                receipts.bridge_links.insert(
+                                    ReceiptStore::target_key(&a.link_path),
+                                    BridgeLinkReceipt {
+                                        target: a.target_path.clone(),
+                                        state_dir: state_dir.clone(),
+                                    },
+                                );
+                                recorded = true;
+                            }
+                        }
+                        if recorded {
+                            receipts.save(&env.receipts_path())?;
+                        }
+                        Ok(actions)
+                    })?
+                } else {
+                    link_antigravity_bridges(&env, &state_dir, false, true)?
+                };
                 let had_problem = actions.iter().any(|a| {
                     matches!(
                         a.outcome,

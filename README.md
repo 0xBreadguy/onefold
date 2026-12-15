@@ -47,15 +47,15 @@ runtimes: [codex, claude, antigravity] # optional; omit for all enabled runtimes
 
 ## Quick start
 
-Install from source (Rust 1.88+):
+Install from source (Rust 1.88+, crate `kith-cli`, binary `kith`):
 
 ```sh
-cargo install --locked --path .
-# or directly from Git:
 cargo install --locked --git https://github.com/0xBreadguy/kith
+# or from a local checkout:
+cargo install --locked --path .
 ```
 
-Initialize `~/.config/kith/` (scans existing runtime files without modifying them):
+Initialize `~/.config/kith/` (pick one; scans existing runtime files without modifying them):
 
 ```sh
 kith init                  # neutral core.md + empty modules/
@@ -63,35 +63,44 @@ kith init --examples       # adds editable engineering, writing, visual, and kit
 kith init --import claude  # copies an existing runtime file into core.md (non-destructive)
 ```
 
+> Note: `--import <runtime>` leaves the original file untouched, so that runtime will see the imported rules twice after `kith install --apply` until you trim the unmanaged copy outside `<!-- kith:begin --> ... <!-- kith:end -->`.
+
+By default, `kith` targets every enabled runtime whose config directory exists on this machine. To exclude a runtime on one machine—for example, if Grok Build already reads `~/.claude/CLAUDE.md` via its compatibility setting—add `~/.local/share/kith/host.toml` (`%LOCALAPPDATA%\kith\host.toml` on Windows):
+
+```toml
+skip_runtimes = ["grok"]
+```
+
 Inspect what your agent always knows, what it can discover, and what each piece costs against Antigravity's 24,000-byte limit:
 
 ```sh
 kith render --explain
-kith why "restyle the settings UI layout"
-kith why --runtime claude "refactor database module"
+kith why --runtime claude "restyle the settings UI layout"
+kith why --runtime codex "refactor database module"
 ```
 
-Preview every change before writing a byte, inspect exact line diffs, then apply with per-file atomic writes, first-touch backups, and incremental SHA-256 receipts:
+Preview every change before writing a byte, inspect exact line diffs across blocks and module assets, then apply with per-file atomic writes, first-touch/override backups, and incremental SHA-256 receipts:
 
 ```sh
 kith install               # dry-run preview (shows preserved user lines & byte counts)
-kith install --diff        # read-only line diff (including externally edited blocks)
+kith install --diff        # read-only diff (blocks, module assets, retirements, bridges)
 kith install --apply       # atomic per-file writes + backups + incremental receipts
 kith doctor                # verifies receipts (outdated vs tampered), 24 KB cap, T3 links
 ```
 
-If you run Antigravity inside T3 Code, bridge T3's per-instance `<profile>/config/AGENTS.md` to `~/.gemini/config/AGENTS.md` (fail-closed; never overwrites a regular file):
+If you run Antigravity inside T3 Code, bridge T3's per-instance `<profile>/config/AGENTS.md` to `~/.gemini/config/AGENTS.md` after installing (fail-closed; never overwrites a regular file):
 
 ```sh
 kith t3 link-antigravity          # preview
 kith t3 link-antigravity --apply  # create missing symlinks
 ```
 
-Cleanly remove `kith`-managed blocks without touching your hand-written content:
+Cleanly remove `kith`-managed blocks, owned module assets, and `kith`-created Antigravity links without touching your hand-written content (your `~/.config/kith/` sources and `~/.local/share/kith/backups/` remain):
 
 ```sh
 kith uninstall             # preview
-kith uninstall --apply     # strip managed blocks and owned module assets
+kith uninstall --apply     # strip managed blocks, owned assets, and owned links
+cargo uninstall kith-cli   # remove the binary (crate name is kith-cli)
 ```
 
 ## Multi-machine setup
@@ -107,7 +116,7 @@ See the full **[Multi-machine guide](docs/multi-machine.md)** for bootstrap step
 ## Overlays & safety invariants
 
 - **Flat, content-only overlays:** Put host-specific overlays in `~/.local/share/kith/host.toml` (or shared overlays in `kith.toml` via `overlays = [...]` / `[[overlays]]` with `allow_override = true`, or one-off `--overlay <dir>`). Overlays cannot carry nested manifests (`kith.toml` / `host.toml`) or alter install destinations; overriding a module replaces it whole by ID (never file-level merge).
-- **Marked-block preservation:** Existing text outside `<!-- kith:begin -->` / `<!-- kith:end -->` stays untouched, with automatic first-touch backups under `~/.local/share/kith/backups/`.
+- **Marked-block preservation:** Existing text and line endings outside `<!-- kith:begin -->` / `<!-- kith:end -->` stay untouched (preserving existing Unix file permissions on rewritten targets), with collision-resistant first-touch and override backups under `~/.local/share/kith/backups/`.
 - **Dual-hash receipts:** `~/.local/share/kith/receipts.json` stores hashes only (`input_sha256` and per-target `block_sha256`), persisted incrementally per write to prevent partial-apply drift and distinguishing `outdated` config edits from `tampered` external edits inside a managed block.
 - **T3-aware read-only safety:** Never writes inside `~/.t3/userdata/providers/codex/*/shadow` (where replacing a symlink with a regular file breaks Codex startup), flags `~/.codex/AGENTS.override.md` shadowing, and warns about custom per-instance `homePath` configs.
 
@@ -115,7 +124,7 @@ See the full **[Multi-machine guide](docs/multi-machine.md)** for bootstrap step
 
 - **Global `--json` parity:** Every subcommand (`init`, `render`, `why`, `install`, `install --diff`, `uninstall`, `doctor`, `t3 link-antigravity`) accepts `--json` and emits a single flat JSON object on stdout (including structured error envelopes with `error.kind`, `error.message`, optional `error.path`, and `error.hint`).
 - **Predictable exit codes:** `kith doctor` exits `0` (ok), `1` (drift/findings), or `2` (evaluation error or CLI usage). All other commands exit `0` (ok/preview), `1` (error, conflict, or bridge failure), or `2` (CLI usage).
-- **Operator skill:** The repo includes [skills/kith/SKILL.md](skills/kith/SKILL.md) (and seeds it as `modules/kith.md` under `kith init --examples`) so agents operating with `kith` know the safe preview/diff/apply/doctor loop across single-host and multi-machine setups.
+- **Operator skill vs. example module:** The repo includes [skills/kith/SKILL.md](skills/kith/SKILL.md), and `kith init --examples` embeds that same body as an editable `modules/kith.md` snapshot. Pick one (either install the skill or keep `modules/kith.md`) rather than loading both, and trim or customize the example modules so their `inline:` rules match your own taste.
 
 ## Platform notes
 

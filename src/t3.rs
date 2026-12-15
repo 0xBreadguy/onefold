@@ -375,12 +375,17 @@ fn inspect_codex_shadows(
 /// Fail-closed Antigravity symlink bridge: only creates `<profile>/config/AGENTS.md`
 /// pointing to `~/.gemini/config/AGENTS.md` when absent; never overwrites a real file
 /// or a symlink pointing elsewhere.
+///
+/// When `require_existing_target` is true (standalone `kith t3 link-antigravity`), refuses
+/// to create a dangling symlink before `~/.gemini/config/AGENTS.md` exists.
 pub fn link_antigravity_bridges(
     env: &KithEnv,
     state_dir: &Path,
     apply: bool,
+    require_existing_target: bool,
 ) -> Result<Vec<BridgeAction>> {
     let target = RuntimeKind::Antigravity.default_instruction_path(&env.home_dir);
+    let target_exists = std::fs::symlink_metadata(&target).is_ok();
     let discovery = discover_t3(env, state_dir);
     let mut actions = Vec::new();
 
@@ -401,7 +406,12 @@ pub fn link_antigravity_bridges(
                 BridgeActionOutcome::SkippedConflict(format!("cannot inspect destination: {error}"))
             }
             AntigravityBridgeState::Missing => {
-                if !apply {
+                if require_existing_target && !target_exists {
+                    BridgeActionOutcome::SkippedConflict(format!(
+                        "shared target {} does not exist yet; run `kith install --apply` first",
+                        target.display()
+                    ))
+                } else if !apply {
                     if let Err(err) = assert_safe_target(&home.agents_link_path, state_dir) {
                         BridgeActionOutcome::SkippedConflict(err.to_string())
                     } else {

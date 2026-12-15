@@ -51,6 +51,6 @@ Pass `--json` on any command for structured stdout output (including error envel
 ## Safety & multi-machine rules
 
 - **Exit codes:** `doctor` returns `0` (ok), `1` (drift/findings), `2` (evaluation error or CLI usage). All other commands return `0` (ok/preview), `1` (error/conflict/bridge failure), `2` (CLI usage).
-- **Never escalate blindly to `--adopt` or `--force`:** If `install` reports an `ownership_conflict` or `doctor` reports `tampered`, run `kith install --diff` first and confirm with the user before overwriting external edits.
+- **Never escalate blindly to `--adopt` or `--force`:** If `install` reports an `ownership_conflict` or `doctor` reports `tampered`, run `kith install --diff` first (which diffs targets, module assets, retirements, and bridges) and confirm with the user before overwriting external edits. Both `install --adopt --apply` and `uninstall --force --apply` save a fresh `.override.bak` snapshot under `<data_dir>/backups/` before replacing or deleting external edits.
 - **Presence gating:** Absent runtimes are marked `skipped` on the host instead of creating unused dotfiles. Disabled runtimes with prior receipts appear as `orphaned` until retired with `kith install --apply`.
 - **Fleet & pull-only sync:** On pull-only hosts, use `kith install --apply --unattended` (refuses `--adopt` and retirements). Compare hosts with `kith doctor --json` via `base_input_sha256`, `kith_version`, and `next_action` (`none` | `install` | `review`).

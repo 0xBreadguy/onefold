@@ -9,7 +9,7 @@ use crate::fs_safe::{atomic_write, save_first_touch_backup};
 use crate::markers::{RemoveOutcome, extract_block, remove_block};
 use crate::presets::build_starter;
 use crate::render::normalize_markdown;
-use crate::t3::discover_t3;
+use crate::t3::{AntigravityBridgeState, discover_t3};
 
 const DEFAULT_GITATTRIBUTES: &str = "\
 * text=auto eol=lf
@@ -52,6 +52,7 @@ pub struct InitReport {
     pub imported_from: Option<ImportedSource>,
     pub examples_created: Vec<String>,
     pub antigravity_homes_found: usize,
+    pub antigravity_homes_unlinked: usize,
     pub link_antigravity_enabled: bool,
 }
 
@@ -105,7 +106,9 @@ impl InitReport {
                 imported.path.display(),
                 self.core_path.display()
             ));
-            out.push_str("Original runtime files were not modified.\n");
+            out.push_str(
+                "Original runtime file was not modified — after `kith install --apply`, trim the unmanaged copy in that file if you don't want it loaded twice.\n",
+            );
         } else if !self.discovered_files.is_empty() {
             out.push_str(
                 "\nTip: Your existing files stay untouched outside `<!-- kith:begin --> ... <!-- kith:end -->`.\n",
@@ -117,10 +120,12 @@ impl InitReport {
 
         if self.antigravity_homes_found > 0 {
             out.push_str(&format!(
-                "\nDetected {} T3 Antigravity provider home(s) (t3.link_antigravity = {}).\n",
-                self.antigravity_homes_found, self.link_antigravity_enabled
+                "\nDetected {} T3 Antigravity provider home(s) ({} unlinked, t3.link_antigravity = {}).\n",
+                self.antigravity_homes_found,
+                self.antigravity_homes_unlinked,
+                self.link_antigravity_enabled
             ));
-            if !self.link_antigravity_enabled {
+            if self.antigravity_homes_unlinked > 0 && !self.link_antigravity_enabled {
                 out.push_str(
                     "  Run `kith t3 link-antigravity --apply` after install (or set `link_antigravity = true` in kith.toml).\n",
                 );
@@ -130,11 +135,16 @@ impl InitReport {
         out.push_str("\nNext steps:\n");
         out.push_str("  1. Inspect your context budget:   kith render --explain\n");
         out.push_str(
-            "  2. Test module triggers:          kith why \"restyle the settings page\"\n",
+            "  2. Test module triggers:          kith why --runtime claude \"restyle the settings page\"\n",
         );
         out.push_str("  3. Preview changes (zero edits):  kith install\n");
         out.push_str("  4. Apply atomically with backups: kith install --apply\n");
-        out.push_str("  5. Verify live state:             kith doctor\n");
+        if self.antigravity_homes_unlinked > 0 && !self.link_antigravity_enabled {
+            out.push_str("  5. Link T3 Antigravity homes:     kith t3 link-antigravity --apply\n");
+            out.push_str("  6. Verify live state:             kith doctor\n");
+        } else {
+            out.push_str("  5. Verify live state:             kith doctor\n");
+        }
         out
     }
 }
@@ -263,6 +273,12 @@ pub fn run_init(
         examples_created.push(rel.to_string());
     }
 
+    let antigravity_homes_unlinked = t3
+        .antigravity_homes
+        .iter()
+        .filter(|h| h.state != AntigravityBridgeState::Linked)
+        .count();
+
     Ok(InitReport {
         report_schema: 1,
         command: "init".to_string(),
@@ -277,6 +293,7 @@ pub fn run_init(
         imported_from: imported_core.map(|(runtime, path, _)| ImportedSource { runtime, path }),
         examples_created,
         antigravity_homes_found: t3.antigravity_homes.len(),
+        antigravity_homes_unlinked,
         link_antigravity_enabled: link_antigravity,
     })
 }

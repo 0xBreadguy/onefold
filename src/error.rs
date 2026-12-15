@@ -4,6 +4,13 @@ use thiserror::Error;
 
 pub type Result<T> = std::result::Result<T, KithError>;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConflictKind {
+    Install,
+    Uninstall,
+    Concurrent,
+}
+
 #[derive(Debug, Error)]
 pub enum KithError {
     #[error("configuration error: {0}")]
@@ -19,7 +26,11 @@ pub enum KithError {
     MarkerConflict { path: PathBuf, reason: String },
 
     #[error("ownership conflict in {path}: {reason}")]
-    OwnershipConflict { path: PathBuf, reason: String },
+    OwnershipConflict {
+        path: PathBuf,
+        reason: String,
+        kind: ConflictKind,
+    },
 
     #[error("Antigravity rule cap exceeded for {path}: {bytes} bytes > {limit} byte limit")]
     AntigravityCapExceeded {
@@ -105,6 +116,30 @@ impl KithError {
         }
     }
 
+    pub fn install_conflict(path: impl Into<PathBuf>, reason: impl Into<String>) -> Self {
+        Self::OwnershipConflict {
+            path: path.into(),
+            reason: reason.into(),
+            kind: ConflictKind::Install,
+        }
+    }
+
+    pub fn uninstall_conflict(path: impl Into<PathBuf>, reason: impl Into<String>) -> Self {
+        Self::OwnershipConflict {
+            path: path.into(),
+            reason: reason.into(),
+            kind: ConflictKind::Uninstall,
+        }
+    }
+
+    pub fn concurrent_conflict(path: impl Into<PathBuf>, reason: impl Into<String>) -> Self {
+        Self::OwnershipConflict {
+            path: path.into(),
+            reason: reason.into(),
+            kind: ConflictKind::Concurrent,
+        }
+    }
+
     pub fn kind_slug(&self) -> &'static str {
         match self {
             Self::Config(_) => "config",
@@ -145,9 +180,11 @@ impl KithError {
             Self::UnsafePath(_) => Some(
                 "kith refuses symlinks and paths outside allowed roots. If you use Stow or chezmoi, track ~/.config/kith/ instead of symlinking runtime instruction files.".into(),
             ),
-            Self::OwnershipConflict { .. } => Some(
-                "Inspect differences with `kith install --diff` before deciding whether to pass --adopt or --force.".into(),
-            ),
+            Self::OwnershipConflict { kind, .. } => Some(match kind {
+                ConflictKind::Install => "Inspect differences with `kith install --diff`. To replace external edits (saving a backup first), rerun `kith install --adopt --apply`.".into(),
+                ConflictKind::Uninstall => "Inspect and preserve your edits first, or rerun `kith uninstall --force --apply` (a backup will be saved first).".into(),
+                ConflictKind::Concurrent => "The file changed on disk during this operation. Review the current file and rerun the command.".into(),
+            }),
             Self::MarkerConflict { .. } => Some(
                 "Repair or remove the unpaired <!-- kith:begin --> / <!-- kith:end --> markers in the target file, then rerun `kith doctor`.".into(),
             ),

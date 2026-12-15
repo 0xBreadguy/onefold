@@ -27,6 +27,12 @@ pub struct AssetReceipt {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BridgeLinkReceipt {
+    pub target: PathBuf,
+    pub state_dir: PathBuf,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ReceiptStore {
     pub schema: u32,
     #[serde(default)]
@@ -39,6 +45,9 @@ pub struct ReceiptStore {
     /// Keyed by logical asset id (`<module>` or `<module>/references/<rel>`).
     #[serde(default)]
     pub assets: BTreeMap<String, AssetReceipt>,
+    /// Keyed by symlink path string for kith-created T3 Antigravity bridges.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub bridge_links: BTreeMap<String, BridgeLinkReceipt>,
 }
 
 impl Default for ReceiptStore {
@@ -49,6 +58,7 @@ impl Default for ReceiptStore {
             block_sha256: String::new(),
             targets: BTreeMap::new(),
             assets: BTreeMap::new(),
+            bridge_links: BTreeMap::new(),
         }
     }
 }

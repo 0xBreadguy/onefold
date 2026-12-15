@@ -7,18 +7,32 @@ use crate::config::{ANTIGRAVITY_RULE_BYTE_LIMIT, LoadedConfig, RuntimeKind};
 use crate::env::KithEnv;
 use crate::error::{KithError, Result};
 use crate::fs_safe::{
-    assert_safe_target, atomic_write, read_regular_optional, save_first_touch_backup,
-    with_writer_lock,
+    assert_safe_target, atomic_write, read_regular_optional, read_unix_mode,
+    save_first_touch_backup, save_override_backup, with_writer_lock,
 };
 use crate::markers::{RemoveOutcome, SpliceAction, extract_block, remove_block, splice_block};
-use crate::receipts::{AssetReceipt, ReceiptStore, TargetReceipt};
+use crate::receipts::{AssetReceipt, BridgeLinkReceipt, ReceiptStore, TargetReceipt};
 use crate::render::{LayerDigest, RenderedBundle, normalize_newlines, sha256_hex};
-use crate::t3::{BridgeAction, link_antigravity_bridges};
+use crate::t3::{
+    AntigravityBridgeState, BridgeAction, BridgeActionOutcome, discover_t3,
+    link_antigravity_bridges,
+};
 use crate::targets::{SkippedRuntime, TargetPlan};
+
+const MAX_DIFF_LINES: usize = 400;
+
+#[derive(Debug, Clone, Serialize)]
+pub struct OverrideBackup {
+    pub path: PathBuf,
+    pub backup_path: PathBuf,
+}
 
 #[derive(Debug, Clone)]
 pub enum TargetRetirementAction {
     DeleteFile,
+    RetainEmptyFile {
+        reason: String,
+    },
     Rewrite {
         new_content: String,
         preserved_user_lines: usize,
@@ -34,6 +48,8 @@ pub struct PlannedTargetRetirement {
     pub runtime: RuntimeKind,
     pub path: PathBuf,
     pub original_bytes: Option<Vec<u8>>,
+    pub existing_mode: Option<u32>,
+    pub needs_override_backup: bool,
     pub action: TargetRetirementAction,
 }
 
@@ -43,12 +59,14 @@ pub struct PlannedTargetWrite {
     pub path: PathBuf,
     pub action: SpliceAction,
     pub original_bytes: Option<Vec<u8>>,
+    pub existing_mode: Option<u32>,
     pub new_content: String,
     pub block_sha256: String,
     pub managed_bytes: usize,
     pub preserved_user_lines: usize,
     pub total_bytes: usize,
     pub needs_first_touch_backup: bool,
+    pub needs_override_backup: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -60,14 +78,17 @@ pub struct PlannedAssetWrite {
     pub is_binary: bool,
     pub original_bytes: Option<Vec<u8>>,
     pub changed: bool,
+    pub needs_override_backup: bool,
 }
 
 #[derive(Debug, Clone)]
 pub struct PlannedAssetRemoval {
     pub key: String,
     pub install_path: PathBuf,
-    pub expected_bytes: Vec<u8>,
+    /// `None` means the file is already absent on disk and only the orphaned receipt will be dropped.
+    pub expected_bytes: Option<Vec<u8>>,
     pub remove_receipt: bool,
+    pub needs_override_backup: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -82,6 +103,10 @@ pub struct InstallPlan {
     pub assets: Vec<PlannedAssetWrite>,
     pub asset_removals: Vec<PlannedAssetRemoval>,
     pub bridge_actions: Vec<BridgeAction>,
+    pub receipts_refresh_needed: bool,
+    pub unlinked_antigravity_homes: usize,
+    pub warnings: Vec<String>,
+    pub override_backups: Vec<OverrideBackup>,
     pub base_input_sha256: String,
     pub block_sha256: String,
     pub input_sha256: String,
@@ -94,6 +119,12 @@ pub struct UninstallItem {
     pub preserved_user_lines: usize,
 }
 
+#[derive(Debug, Clone)]
+pub struct UninstallOutcome {
+    pub items: Vec<UninstallItem>,
+    pub override_backups: Vec<OverrideBackup>,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct UninstallReport {
     pub report_schema: u32,
@@ -104,6 +135,8 @@ pub struct UninstallReport {
     pub applied: bool,
     pub has_changes: bool,
     pub items: Vec<UninstallItem>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub override_backups: Vec<OverrideBackup>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -116,6 +149,8 @@ pub struct InstallTargetView {
     pub unmanaged_bytes: usize,
     pub preserved_user_lines: usize,
     pub needs_first_touch_backup: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub needs_override_backup: bool,
     pub block_sha256: String,
 }
 
@@ -125,6 +160,8 @@ pub struct InstallRetirementView {
     pub path: PathBuf,
     pub action: String,
     pub preserved_user_lines: usize,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub needs_override_backup: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
 }
@@ -137,13 +174,18 @@ pub struct InstallAssetView {
     pub is_binary: bool,
     pub bytes: usize,
     pub sha256: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub needs_override_backup: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
 pub struct InstallAssetRemovalView {
     pub key: String,
     pub path: PathBuf,
+    pub action: String,
     pub remove_receipt: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub needs_override_backup: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -168,6 +210,12 @@ pub struct InstallReport {
     pub assets: Vec<InstallAssetView>,
     pub asset_removals: Vec<InstallAssetRemovalView>,
     pub bridge_actions: Vec<BridgeAction>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub receipts_refresh_needed: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub override_backups: Vec<OverrideBackup>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -180,6 +228,37 @@ pub struct InstallDiffTarget {
     pub note: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub diff: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct InstallDiffAsset {
+    pub key: String,
+    pub path: PathBuf,
+    pub status: String,
+    pub has_diff: bool,
+    pub is_binary: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub old_bytes: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub new_bytes: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub old_sha256: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub new_sha256: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub diff: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct InstallDiffRetiredTarget {
+    pub runtime: RuntimeKind,
+    pub path: PathBuf,
+    pub status: String,
+    pub has_diff: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -199,31 +278,102 @@ pub struct InstallDiffReport {
     pub input_sha256: String,
     pub targets: Vec<InstallDiffTarget>,
     pub skipped_runtimes: Vec<SkippedRuntime>,
+    #[serde(default)]
+    pub assets: Vec<InstallDiffAsset>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub retired_targets: Vec<InstallDiffRetiredTarget>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bridge_actions: Vec<BridgeAction>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub receipts_refresh_needed: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
 }
 
 impl InstallDiffReport {
     pub fn format_human(&self) -> String {
         let mut out = String::new();
-        out.push_str("kith install --diff (read-only block diff)\n");
+        out.push_str("kith install --diff (read-only diff)\n");
         if self.targets.is_empty() {
             out.push_str("  (no active runtime targets on this host)\n");
-            return out;
-        }
-        for t in &self.targets {
-            out.push_str(&format!(
-                "\n[{}] {} ({})\n",
-                t.runtime.as_str(),
-                t.path.display(),
-                t.status
-            ));
-            if let Some(ref note) = t.note {
-                out.push_str(&format!("  ! {note}\n"));
-            }
-            if let Some(ref diff) = t.diff {
-                out.push_str(diff);
-                if !diff.ends_with('\n') {
-                    out.push('\n');
+        } else {
+            for t in &self.targets {
+                out.push_str(&format!(
+                    "\n[{}] {} ({})\n",
+                    t.runtime.as_str(),
+                    t.path.display(),
+                    t.status
+                ));
+                if let Some(ref note) = t.note {
+                    out.push_str(&format!("  ! {note}\n"));
                 }
+                if let Some(ref diff) = t.diff {
+                    out.push_str(diff);
+                    if !diff.ends_with('\n') {
+                        out.push('\n');
+                    }
+                }
+            }
+        }
+        if !self.retired_targets.is_empty() {
+            out.push_str("\nretired runtime targets:\n");
+            for r in &self.retired_targets {
+                out.push_str(&format!(
+                    "  [retire:{}] {} ({})\n",
+                    r.runtime.as_str(),
+                    r.path.display(),
+                    r.status
+                ));
+                if let Some(ref note) = r.note {
+                    out.push_str(&format!("    ! {note}\n"));
+                }
+            }
+        }
+        let interesting_assets: Vec<&InstallDiffAsset> = self
+            .assets
+            .iter()
+            .filter(|a| a.status != "unchanged")
+            .collect();
+        if !interesting_assets.is_empty() {
+            out.push_str("\non-demand modules & references:\n");
+            for a in interesting_assets {
+                let bin_tag = if a.is_binary { " [binary]" } else { "" };
+                out.push_str(&format!(
+                    "\n[asset:{}] {} ({}){}\n",
+                    a.key,
+                    a.path.display(),
+                    a.status,
+                    bin_tag
+                ));
+                if let Some(ref note) = a.note {
+                    out.push_str(&format!("  ! {note}\n"));
+                }
+                if let Some(ref diff) = a.diff {
+                    out.push_str(diff);
+                    if !diff.ends_with('\n') {
+                        out.push('\n');
+                    }
+                }
+            }
+        }
+        if !self.bridge_actions.is_empty() {
+            out.push_str("\nT3 Antigravity bridge links:\n");
+            for b in &self.bridge_actions {
+                out.push_str(&format!(
+                    "  - [{}] {} -> {}\n",
+                    b.outcome.label(),
+                    b.link_path.display(),
+                    b.target_path.display()
+                ));
+            }
+        }
+        if self.receipts_refresh_needed {
+            out.push_str("\nreceipts: refresh installation metadata (input hash changed)\n");
+        }
+        if !self.warnings.is_empty() {
+            out.push_str("\nwarnings:\n");
+            for w in &self.warnings {
+                out.push_str(&format!("  ! {w}\n"));
             }
         }
         out
@@ -238,18 +388,20 @@ impl InstallPlan {
             || !self.target_retirements.is_empty()
             || self.assets.iter().any(|a| a.changed)
             || !self.asset_removals.is_empty()
-            || self
-                .bridge_actions
-                .iter()
-                .any(|b| b.outcome == crate::t3::BridgeActionOutcome::WouldLink)
+            || self.receipts_refresh_needed
+            || self.bridge_actions.iter().any(|b| {
+                matches!(
+                    b.outcome,
+                    BridgeActionOutcome::WouldLink | BridgeActionOutcome::Linked
+                )
+            })
     }
 
     pub fn has_bridge_failures(&self) -> bool {
         self.bridge_actions.iter().any(|b| {
             matches!(
                 b.outcome,
-                crate::t3::BridgeActionOutcome::SkippedConflict(_)
-                    | crate::t3::BridgeActionOutcome::FailedPrivilege(_)
+                BridgeActionOutcome::SkippedConflict(_) | BridgeActionOutcome::FailedPrivilege(_)
             )
         })
     }
@@ -260,7 +412,7 @@ impl InstallPlan {
             command: "install".to_string(),
             kith_version: env!("CARGO_PKG_VERSION").to_string(),
             os: std::env::consts::OS.to_string(),
-            ok: !applied || !self.has_bridge_failures(),
+            ok: !self.has_bridge_failures(),
             applied,
             has_changes: self.has_changes(),
             config_dir: self.config_dir.clone(),
@@ -281,6 +433,7 @@ impl InstallPlan {
                     unmanaged_bytes: t.total_bytes.saturating_sub(t.managed_bytes),
                     preserved_user_lines: t.preserved_user_lines,
                     needs_first_touch_backup: t.needs_first_touch_backup,
+                    needs_override_backup: t.needs_override_backup,
                     block_sha256: t.block_sha256.clone(),
                 })
                 .collect(),
@@ -294,7 +447,16 @@ impl InstallPlan {
                         path: r.path.clone(),
                         action: "delete_file".into(),
                         preserved_user_lines: 0,
+                        needs_override_backup: r.needs_override_backup,
                         reason: None,
+                    },
+                    TargetRetirementAction::RetainEmptyFile { reason } => InstallRetirementView {
+                        runtime: r.runtime,
+                        path: r.path.clone(),
+                        action: "retain_empty_file".into(),
+                        preserved_user_lines: 0,
+                        needs_override_backup: r.needs_override_backup,
+                        reason: Some(reason.clone()),
                     },
                     TargetRetirementAction::Rewrite {
                         preserved_user_lines,
@@ -304,6 +466,7 @@ impl InstallPlan {
                         path: r.path.clone(),
                         action: "strip_block".into(),
                         preserved_user_lines: *preserved_user_lines,
+                        needs_override_backup: r.needs_override_backup,
                         reason: None,
                     },
                     TargetRetirementAction::DropReceiptOnly { reason } => InstallRetirementView {
@@ -311,6 +474,7 @@ impl InstallPlan {
                         path: r.path.clone(),
                         action: "drop_receipt_only".into(),
                         preserved_user_lines: 0,
+                        needs_override_backup: false,
                         reason: Some(reason.clone()),
                     },
                 })
@@ -335,6 +499,7 @@ impl InstallPlan {
                         is_binary: a.is_binary,
                         bytes: a.bytes.len(),
                         sha256: a.sha256.clone(),
+                        needs_override_backup: a.needs_override_backup,
                     }
                 })
                 .collect(),
@@ -344,10 +509,19 @@ impl InstallPlan {
                 .map(|r| InstallAssetRemovalView {
                     key: r.key.clone(),
                     path: r.install_path.clone(),
+                    action: if r.expected_bytes.is_some() {
+                        "remove_file".into()
+                    } else {
+                        "drop_receipt_only".into()
+                    },
                     remove_receipt: r.remove_receipt,
+                    needs_override_backup: r.needs_override_backup,
                 })
                 .collect(),
             bridge_actions: self.bridge_actions.clone(),
+            receipts_refresh_needed: self.receipts_refresh_needed,
+            override_backups: self.override_backups.clone(),
+            warnings: self.warnings.clone(),
         }
     }
 
@@ -398,7 +572,9 @@ impl InstallPlan {
             } else {
                 String::new()
             };
-            let backup_note = if t.needs_first_touch_backup {
+            let backup_note = if t.needs_override_backup {
+                " [override backup before replacing edits]"
+            } else if t.needs_first_touch_backup {
                 " [backup before first edit]"
             } else {
                 ""
@@ -418,6 +594,9 @@ impl InstallPlan {
                 TargetRetirementAction::DeleteFile => {
                     "remove file (contained only kith block)".to_string()
                 }
+                TargetRetirementAction::RetainEmptyFile { reason } => {
+                    format!("clear kith block and keep empty file ({reason})")
+                }
                 TargetRetirementAction::Rewrite {
                     preserved_user_lines,
                     ..
@@ -426,8 +605,13 @@ impl InstallPlan {
                     format!("drop stale receipt ({reason})")
                 }
             };
+            let backup_note = if rem.needs_override_backup {
+                " [override backup]"
+            } else {
+                ""
+            };
             out.push_str(&format!(
-                "    - [retire] {}: {} ({desc})\n",
+                "    - [retire] {}: {} ({desc}){backup_note}\n",
                 rem.runtime,
                 rem.path.display()
             ));
@@ -454,21 +638,41 @@ impl InstallPlan {
                     "unchanged"
                 };
                 let bin_tag = if a.is_binary { " [binary]" } else { "" };
+                let backup_note = if a.needs_override_backup {
+                    " [override backup]"
+                } else {
+                    ""
+                };
                 out.push_str(&format!(
-                    "    - [{}] {} -> {}{}\n",
+                    "    - [{}] {} -> {}{}{}\n",
                     verb,
                     a.key,
                     a.install_path.display(),
-                    bin_tag
+                    bin_tag,
+                    backup_note
                 ));
             }
             for rem in &self.asset_removals {
+                let verb = if rem.expected_bytes.is_some() {
+                    "remove retired"
+                } else {
+                    "drop retired receipt"
+                };
+                let backup_note = if rem.needs_override_backup {
+                    " [override backup]"
+                } else {
+                    ""
+                };
                 out.push_str(&format!(
-                    "    - [remove retired] {} ({})\n",
+                    "    - [{verb}] {} ({}){backup_note}\n",
                     rem.key,
                     rem.install_path.display()
                 ));
             }
+        }
+
+        if self.receipts_refresh_needed {
+            out.push_str("\n  receipts:\n    - [refresh] update installation metadata (input hash changed)\n");
         }
 
         if !self.bridge_actions.is_empty() {
@@ -480,6 +684,29 @@ impl InstallPlan {
                     b.link_path.display(),
                     b.target_path.display()
                 ));
+            }
+        } else if self.unlinked_antigravity_homes > 0 {
+            out.push_str(&format!(
+                "\n  T3 Antigravity note:\n    - {} unlinked T3 Antigravity home(s) found — run `kith t3 link-antigravity --apply` (or set `link_antigravity = true` in kith.toml)\n",
+                self.unlinked_antigravity_homes
+            ));
+        }
+
+        if !self.override_backups.is_empty() {
+            out.push_str("\n  override backups saved:\n");
+            for b in &self.override_backups {
+                out.push_str(&format!(
+                    "    - {} -> {}\n",
+                    b.path.display(),
+                    b.backup_path.display()
+                ));
+            }
+        }
+
+        if !self.warnings.is_empty() {
+            out.push_str("\n  warnings:\n");
+            for w in &self.warnings {
+                out.push_str(&format!("    ! {w}\n"));
             }
         }
 
@@ -504,10 +731,16 @@ pub fn plan_install(
     let receipts = ReceiptStore::load(&env.receipts_path())?;
     let mut planned_targets = Vec::new();
     let mut active_target_keys = BTreeSet::new();
+    let mut receipts_refresh_needed = false;
 
     for target in &target_plan.targets {
         let rt_block = bundle.block_for(target.runtime);
         let original_bytes = read_regular_optional(&target.instruction_path, &env.home_dir)?;
+        let existing_mode = if original_bytes.is_some() {
+            read_unix_mode(&target.instruction_path)?
+        } else {
+            None
+        };
         let existing_text = match &original_bytes {
             Some(bytes) => Some(String::from_utf8(bytes.clone()).map_err(|_| {
                 KithError::Config(format!(
@@ -528,22 +761,37 @@ pub fn plan_install(
         active_target_keys.insert(key.clone());
         let existing_receipt = receipts.targets.get(&key);
 
+        let mut adopted_conflict = false;
         if let Some(ref on_disk_block_sha) = outcome.existing_block_sha256 {
             match existing_receipt {
-                Some(rec) if &rec.block_sha256 != on_disk_block_sha && !adopt => {
-                    return Err(KithError::OwnershipConflict {
-                        path: target.instruction_path.clone(),
-                        reason: "managed kith block was edited externally (hash differs from receipt); inspect the diff or pass --adopt to overwrite".into(),
-                    });
+                Some(rec) if &rec.block_sha256 != on_disk_block_sha => {
+                    if !adopt {
+                        return Err(KithError::install_conflict(
+                            &target.instruction_path,
+                            "managed kith block was edited externally (hash differs from receipt); inspect the diff or pass --adopt to overwrite",
+                        ));
+                    }
+                    adopted_conflict = true;
                 }
-                None if !adopt => {
-                    return Err(KithError::OwnershipConflict {
-                        path: target.instruction_path.clone(),
-                        reason: "found an existing kith block with no ownership receipt; pass --adopt to take ownership".into(),
-                    });
+                None => {
+                    if !adopt {
+                        return Err(KithError::install_conflict(
+                            &target.instruction_path,
+                            "found an existing kith block with no ownership receipt; pass --adopt to take ownership",
+                        ));
+                    }
+                    adopted_conflict = true;
                 }
                 _ => {}
             }
+        }
+
+        if let Some(rec) = existing_receipt {
+            if rec.input_sha256 != bundle.input_sha256 {
+                receipts_refresh_needed = true;
+            }
+        } else if outcome.action == SpliceAction::Unchanged {
+            receipts_refresh_needed = true;
         }
 
         let total_bytes = outcome.new_content.len();
@@ -556,24 +804,39 @@ pub fn plan_install(
         }
 
         let needs_first_touch_backup = original_bytes.is_some()
-            && outcome.action != SpliceAction::Unchanged
-            && existing_receipt
-                .and_then(|r| r.first_touch_backup.as_ref())
-                .is_none();
+            && existing_receipt.is_none()
+            && !adopted_conflict
+            && outcome.action != SpliceAction::Unchanged;
+        let needs_override_backup = adopted_conflict
+            && original_bytes.is_some()
+            && outcome.action != SpliceAction::Unchanged;
 
         planned_targets.push(PlannedTargetWrite {
             runtime: target.runtime,
             path: target.instruction_path.clone(),
             action: outcome.action,
             original_bytes,
+            existing_mode,
             new_content: outcome.new_content,
             block_sha256: rt_block.sha256.clone(),
             managed_bytes: rt_block.content.len() + 1,
             preserved_user_lines: outcome.preserved_user_lines,
             total_bytes,
             needs_first_touch_backup,
+            needs_override_backup,
         });
     }
+
+    if !receipts.input_sha256.is_empty() && receipts.input_sha256 != bundle.input_sha256 {
+        receipts_refresh_needed = true;
+    }
+
+    let has_unowned_ag_bridge = has_unowned_antigravity_bridge(
+        env,
+        &loaded.effective_t3_state_dir,
+        &receipts,
+        &BTreeSet::new(),
+    );
 
     // Plan retirement for receipt-tracked targets no longer in the active target set.
     let mut target_retirements = Vec::new();
@@ -588,6 +851,8 @@ pub fn plan_install(
                 runtime: rec.runtime,
                 path,
                 original_bytes: None,
+                existing_mode: None,
+                needs_override_backup: false,
                 action: TargetRetirementAction::DropReceiptOnly {
                     reason: "receipt path lies outside current home directory".into(),
                 },
@@ -602,12 +867,15 @@ pub fn plan_install(
                 runtime: rec.runtime,
                 path,
                 original_bytes: None,
+                existing_mode: None,
+                needs_override_backup: false,
                 action: TargetRetirementAction::DropReceiptOnly {
                     reason: "instruction file is already absent".into(),
                 },
             });
             continue;
         };
+        let existing_mode = read_unix_mode(&path)?;
 
         let text = String::from_utf8(bytes.clone()).map_err(|_| {
             KithError::Config(format!(
@@ -622,6 +890,8 @@ pub fn plan_install(
                 runtime: rec.runtime,
                 path,
                 original_bytes: Some(bytes),
+                existing_mode,
+                needs_override_backup: false,
                 action: TargetRetirementAction::DropReceiptOnly {
                     reason: "kith managed block is already absent".into(),
                 },
@@ -630,18 +900,32 @@ pub fn plan_install(
         };
 
         let on_disk_sha = sha256_hex(block.as_bytes());
-        if on_disk_sha != rec.block_sha256 && !adopt {
-            return Err(KithError::OwnershipConflict {
-                path,
-                reason: "retired runtime's kith block was edited externally; inspect it or pass --adopt to strip".into(),
-            });
+        let mut needs_override_backup = false;
+        if on_disk_sha != rec.block_sha256 {
+            if !adopt {
+                return Err(KithError::install_conflict(
+                    &path,
+                    "retired runtime's kith block was edited externally; inspect it or pass --adopt to strip",
+                ));
+            }
+            needs_override_backup = true;
         }
 
         let action = match remove_block(&text, &path)? {
             RemoveOutcome::NotPresent => TargetRetirementAction::DropReceiptOnly {
                 reason: "kith managed block is already absent".into(),
             },
-            RemoveOutcome::DeleteFile => TargetRetirementAction::DeleteFile,
+            RemoveOutcome::DeleteFile => {
+                if rec.runtime == RuntimeKind::Antigravity && has_unowned_ag_bridge {
+                    TargetRetirementAction::RetainEmptyFile {
+                        reason:
+                            "kept empty file to avoid breaking an unowned T3 Antigravity symlink"
+                                .into(),
+                    }
+                } else {
+                    TargetRetirementAction::DeleteFile
+                }
+            }
             RemoveOutcome::Rewrite {
                 new_content,
                 preserved_user_lines,
@@ -656,6 +940,8 @@ pub fn plan_install(
             runtime: rec.runtime,
             path,
             original_bytes: Some(bytes),
+            existing_mode,
+            needs_override_backup,
             action,
         });
     }
@@ -694,49 +980,64 @@ pub fn plan_install(
             && let Some(old_bytes) = read_regular_optional(&rec.install_path, &env.data_dir)?
         {
             let on_disk_sha = hash_asset_bytes(&old_bytes, rec.is_binary);
-            if on_disk_sha != rec.sha256 && !adopt {
-                return Err(KithError::OwnershipConflict {
-                    path: rec.install_path.clone(),
-                    reason: "previous module asset path was edited externally before shape swap; pass --adopt to replace".into(),
-                });
+            let mut needs_override_backup = false;
+            if on_disk_sha != rec.sha256 {
+                if !adopt {
+                    return Err(KithError::install_conflict(
+                        &rec.install_path,
+                        "previous module asset path was edited externally before shape swap; pass --adopt to replace",
+                    ));
+                }
+                needs_override_backup = true;
             }
             asset_removals.push(PlannedAssetRemoval {
                 key: key.clone(),
                 install_path: rec.install_path.clone(),
-                expected_bytes: old_bytes,
+                expected_bytes: Some(old_bytes),
                 remove_receipt: false,
+                needs_override_backup,
             });
         }
 
         let original_bytes = read_regular_optional(&install_path, &env.data_dir)?;
+        let mut adopted_asset_conflict = false;
         if let Some(ref existing) = original_bytes {
-            let on_disk_sha = hash_asset_bytes(existing, is_binary);
             match receipts.assets.get(&key) {
                 Some(rec) if rec.install_path == install_path => {
-                    if rec.sha256 != on_disk_sha && !adopt {
-                        return Err(KithError::OwnershipConflict {
-                            path: install_path.clone(),
-                            reason:
-                                "installed module asset was modified externally; pass --adopt to overwrite"
-                                    .into(),
-                        });
+                    let on_disk_sha = hash_asset_bytes(existing, rec.is_binary);
+                    if rec.sha256 != on_disk_sha {
+                        if !adopt {
+                            return Err(KithError::install_conflict(
+                                &install_path,
+                                "installed module asset was modified externally; pass --adopt to overwrite",
+                            ));
+                        }
+                        adopted_asset_conflict = true;
                     }
                 }
-                _ if !adopt => {
-                    return Err(KithError::OwnershipConflict {
-                        path: install_path.clone(),
-                        reason:
-                            "found an existing installed module asset with no ownership receipt; inspect it or pass --adopt to take ownership"
-                                .into(),
-                    });
+                _ => {
+                    if !adopt {
+                        return Err(KithError::install_conflict(
+                            &install_path,
+                            "found an existing installed module asset with no ownership receipt; inspect it or pass --adopt to take ownership",
+                        ));
+                    }
+                    adopted_asset_conflict = true;
                 }
-                _ => {}
             }
         }
         let changed = original_bytes
             .as_deref()
             .map(|b| b != bytes.as_slice())
             .unwrap_or(true);
+        if !changed
+            && receipts
+                .assets
+                .get(&key)
+                .is_none_or(|r| r.install_path != install_path || r.sha256 != sha256)
+        {
+            receipts_refresh_needed = true;
+        }
         planned_assets.push(PlannedAssetWrite {
             key,
             install_path,
@@ -745,6 +1046,7 @@ pub fn plan_install(
             is_binary,
             original_bytes,
             changed,
+            needs_override_backup: adopted_asset_conflict && changed,
         });
     }
 
@@ -754,17 +1056,31 @@ pub fn plan_install(
         }
         if let Some(bytes) = read_regular_optional(&rec.install_path, &env.data_dir)? {
             let on_disk_sha = hash_asset_bytes(&bytes, rec.is_binary);
-            if on_disk_sha != rec.sha256 && !adopt {
-                return Err(KithError::OwnershipConflict {
-                    path: rec.install_path.clone(),
-                    reason: "retired module asset was edited externally; refusing to delete without --adopt".into(),
-                });
+            let mut needs_override_backup = false;
+            if on_disk_sha != rec.sha256 {
+                if !adopt {
+                    return Err(KithError::install_conflict(
+                        &rec.install_path,
+                        "retired module asset was edited externally; refusing to delete without --adopt",
+                    ));
+                }
+                needs_override_backup = true;
             }
             asset_removals.push(PlannedAssetRemoval {
                 key: key.clone(),
                 install_path: rec.install_path.clone(),
-                expected_bytes: bytes,
+                expected_bytes: Some(bytes),
                 remove_receipt: true,
+                needs_override_backup,
+            });
+        } else {
+            // File is already absent on disk — drop the orphaned receipt so doctor converges.
+            asset_removals.push(PlannedAssetRemoval {
+                key: key.clone(),
+                install_path: rec.install_path.clone(),
+                expected_bytes: None,
+                remove_receipt: true,
+                needs_override_backup: false,
             });
         }
     }
@@ -788,9 +1104,26 @@ pub fn plan_install(
         .iter()
         .any(|t| t.runtime == RuntimeKind::Antigravity);
     let bridge_actions = if loaded.manifest.t3.link_antigravity && ag_active {
-        link_antigravity_bridges(env, &loaded.effective_t3_state_dir, false)?
+        link_antigravity_bridges(env, &loaded.effective_t3_state_dir, false, false)?
     } else {
         Vec::new()
+    };
+    let unlinked_antigravity_homes = if ag_active
+        && !loaded.manifest.t3.link_antigravity
+        && !loaded.host_disabled_antigravity_link
+    {
+        target_plan
+            .t3
+            .as_ref()
+            .map(|t3| {
+                t3.antigravity_homes
+                    .iter()
+                    .filter(|h| h.state == AntigravityBridgeState::Missing)
+                    .count()
+            })
+            .unwrap_or(0)
+    } else {
+        0
     };
 
     Ok(InstallPlan {
@@ -804,15 +1137,20 @@ pub fn plan_install(
         assets: planned_assets,
         asset_removals,
         bridge_actions,
+        receipts_refresh_needed,
+        unlinked_antigravity_homes,
+        warnings: bundle.warnings.clone(),
+        override_backups: Vec::new(),
         base_input_sha256: bundle.base_input_sha256.clone(),
         block_sha256: bundle.block_sha256.clone(),
         input_sha256: bundle.input_sha256.clone(),
     })
 }
 
-/// Produce a read-only line diff comparing each active target's on-disk managed
-/// block against the newly compiled block, including externally modified or
-/// unreceipted blocks so users and agents can inspect before passing `--adopt`.
+/// Produce a complete read-only diff comparing on-disk targets, retired targets,
+/// on-demand modules/references, and T3 bridge links against the compiled bundle,
+/// including externally modified or unreceipted files so users and agents can
+/// inspect before passing `--adopt`.
 pub fn diff_install(
     env: &KithEnv,
     loaded: &LoadedConfig,
@@ -821,12 +1159,15 @@ pub fn diff_install(
 ) -> Result<InstallDiffReport> {
     let receipts = ReceiptStore::load(&env.receipts_path())?;
     let mut rows = Vec::new();
+    let mut active_target_keys = BTreeSet::new();
     let mut has_changes = false;
     let mut has_conflicts = false;
+    let mut receipts_refresh_needed = false;
 
     for target in &target_plan.targets {
         let rt_block = bundle.block_for(target.runtime);
         let key = ReceiptStore::target_key(&target.instruction_path);
+        active_target_keys.insert(key.clone());
         let receipt = receipts.targets.get(&key);
 
         let original_bytes = match read_regular_optional(&target.instruction_path, &env.home_dir) {
@@ -846,14 +1187,24 @@ pub fn diff_install(
         };
 
         let Some(bytes) = original_bytes else {
+            let projected_bytes = rt_block.content.len() + 1;
+            let cap_conflict = target.runtime == RuntimeKind::Antigravity
+                && projected_bytes > ANTIGRAVITY_RULE_BYTE_LIMIT;
+            if cap_conflict {
+                has_conflicts = true;
+            }
             has_changes = true;
             let diff = unified_line_diff("", &rt_block.content, "(absent)", "compiled");
             rows.push(InstallDiffTarget {
                 runtime: target.runtime,
                 path: target.instruction_path.clone(),
-                status: "create".into(),
+                status: if cap_conflict { "conflict" } else { "create" }.into(),
                 has_diff: true,
-                note: None,
+                note: cap_conflict.then(|| {
+                    format!(
+                        "exceeds Antigravity {ANTIGRAVITY_RULE_BYTE_LIMIT} B limit ({projected_bytes} B)"
+                    )
+                }),
                 diff: Some(diff),
             });
             continue;
@@ -888,22 +1239,52 @@ pub fn diff_install(
             }
         };
 
+        let projected_cap_note = splice_block(
+            Some(&text),
+            &rt_block.content,
+            &target.instruction_path,
+        )
+        .ok()
+        .and_then(|s| {
+            if target.runtime == RuntimeKind::Antigravity
+                && s.new_content.len() > ANTIGRAVITY_RULE_BYTE_LIMIT
+            {
+                Some(format!(
+                    "projected file exceeds Antigravity {ANTIGRAVITY_RULE_BYTE_LIMIT} B limit ({} B)",
+                    s.new_content.len()
+                ))
+            } else {
+                None
+            }
+        });
+        if projected_cap_note.is_some() {
+            has_conflicts = true;
+        }
+
         match extracted {
             None => {
                 has_changes = true;
                 let diff = unified_line_diff("", &rt_block.content, "(no kith block)", "compiled");
+                let note = projected_cap_note.or_else(|| {
+                    Some("existing user text outside kith markers will be preserved".into())
+                });
                 rows.push(InstallDiffTarget {
                     runtime: target.runtime,
                     path: target.instruction_path.clone(),
-                    status: "append".into(),
+                    status: if note.as_deref().is_some_and(|n| n.contains("Antigravity")) {
+                        "conflict"
+                    } else {
+                        "append"
+                    }
+                    .into(),
                     has_diff: true,
-                    note: Some("existing user text outside kith markers will be preserved".into()),
+                    note,
                     diff: Some(diff),
                 });
             }
             Some((_, _, on_disk_block)) => {
                 let on_disk_sha = sha256_hex(on_disk_block.as_bytes());
-                let (status, note, conflict) = match receipt {
+                let (mut status, mut note, conflict) = match receipt {
                     None => (
                         "unreceipted_conflict",
                         Some("existing kith block has no ownership receipt; pass --adopt to take ownership".into()),
@@ -914,9 +1295,24 @@ pub fn diff_install(
                         Some("managed kith block was edited externally since last install; review diff before passing --adopt".into()),
                         true,
                     ),
-                    Some(_) if on_disk_sha == rt_block.sha256 => ("unchanged", None, false),
-                    Some(_) => ("update", None, false),
+                    Some(rec) => {
+                        if rec.input_sha256 != bundle.input_sha256 {
+                            receipts_refresh_needed = true;
+                        }
+                        if on_disk_sha == rt_block.sha256 {
+                            ("unchanged", None, false)
+                        } else {
+                            ("update", None, false)
+                        }
+                    }
                 };
+                if let Some(cap_note) = projected_cap_note {
+                    status = "conflict";
+                    note = Some(match note {
+                        Some(existing) => format!("{existing}; {cap_note}"),
+                        None => cap_note,
+                    });
+                }
                 if conflict {
                     has_conflicts = true;
                 }
@@ -946,6 +1342,409 @@ pub fn diff_install(
         }
     }
 
+    if !receipts.input_sha256.is_empty() && receipts.input_sha256 != bundle.input_sha256 {
+        receipts_refresh_needed = true;
+    }
+
+    // Inspect retired targets.
+    let mut retired_targets = Vec::new();
+    for (key, rec) in &receipts.targets {
+        if active_target_keys.contains(key) {
+            continue;
+        }
+        has_changes = true;
+        let path = PathBuf::from(key);
+        if !path_within_root(&path, &env.home_dir) {
+            retired_targets.push(InstallDiffRetiredTarget {
+                runtime: rec.runtime,
+                path,
+                status: "drop_receipt_only".into(),
+                has_diff: false,
+                note: Some("receipt path lies outside current home directory".into()),
+            });
+            continue;
+        }
+        match read_regular_optional(&path, &env.home_dir) {
+            Err(err) => {
+                has_conflicts = true;
+                retired_targets.push(InstallDiffRetiredTarget {
+                    runtime: rec.runtime,
+                    path,
+                    status: "conflict".into(),
+                    has_diff: false,
+                    note: Some(err.to_string()),
+                });
+            }
+            Ok(None) => {
+                retired_targets.push(InstallDiffRetiredTarget {
+                    runtime: rec.runtime,
+                    path,
+                    status: "drop_receipt_only".into(),
+                    has_diff: false,
+                    note: Some("instruction file is already absent".into()),
+                });
+            }
+            Ok(Some(bytes)) => match String::from_utf8(bytes) {
+                Err(_) => {
+                    has_conflicts = true;
+                    retired_targets.push(InstallDiffRetiredTarget {
+                        runtime: rec.runtime,
+                        path,
+                        status: "conflict".into(),
+                        has_diff: false,
+                        note: Some("retired instruction file is not valid UTF-8".into()),
+                    });
+                }
+                Ok(text) => match extract_block(&text, &path) {
+                    Err(err) => {
+                        has_conflicts = true;
+                        retired_targets.push(InstallDiffRetiredTarget {
+                            runtime: rec.runtime,
+                            path,
+                            status: "marker_conflict".into(),
+                            has_diff: false,
+                            note: Some(err.to_string()),
+                        });
+                    }
+                    Ok(None) => {
+                        retired_targets.push(InstallDiffRetiredTarget {
+                            runtime: rec.runtime,
+                            path,
+                            status: "drop_receipt_only".into(),
+                            has_diff: false,
+                            note: Some("kith managed block is already absent".into()),
+                        });
+                    }
+                    Ok(Some((_, _, block))) => {
+                        let on_disk_sha = sha256_hex(block.as_bytes());
+                        if on_disk_sha != rec.block_sha256 {
+                            has_conflicts = true;
+                            retired_targets.push(InstallDiffRetiredTarget {
+                                runtime: rec.runtime,
+                                path,
+                                status: "tampered_conflict".into(),
+                                has_diff: true,
+                                note: Some(
+                                    "retired runtime's kith block was edited externally; pass --adopt to strip"
+                                        .into(),
+                                ),
+                            });
+                        } else {
+                            let status = match remove_block(&text, &path) {
+                                Ok(RemoveOutcome::DeleteFile) => "delete_file",
+                                Ok(RemoveOutcome::Rewrite { .. }) => "strip_block",
+                                _ => "drop_receipt_only",
+                            };
+                            retired_targets.push(InstallDiffRetiredTarget {
+                                runtime: rec.runtime,
+                                path,
+                                status: status.into(),
+                                has_diff: true,
+                                note: None,
+                            });
+                        }
+                    }
+                },
+            },
+        }
+    }
+
+    // Inspect desired and retired on-demand module bodies & reference assets.
+    let mut asset_rows = Vec::new();
+    let mut active_asset_keys = BTreeSet::new();
+    let mut desired_assets = Vec::new();
+    for m in &bundle.modules {
+        desired_assets.push((
+            m.id.clone(),
+            m.install_path.clone(),
+            m.raw_content.as_bytes().to_vec(),
+            m.sha256.clone(),
+            false,
+        ));
+        for r in &m.references {
+            desired_assets.push((
+                format!("{}/references/{}", m.id, r.rel_path),
+                r.install_path.clone(),
+                r.raw_bytes.clone(),
+                r.sha256.clone(),
+                r.is_binary,
+            ));
+        }
+    }
+
+    for (key, install_path, bytes, sha256, is_binary) in desired_assets {
+        active_asset_keys.insert(key.clone());
+
+        // Check shape-swap old path if the logical module moved.
+        if let Some(rec) = receipts.assets.get(&key)
+            && rec.install_path != install_path
+        {
+            match read_regular_optional(&rec.install_path, &env.data_dir) {
+                Err(err) => {
+                    has_conflicts = true;
+                    asset_rows.push(InstallDiffAsset {
+                        key: key.clone(),
+                        path: rec.install_path.clone(),
+                        status: "conflict".into(),
+                        has_diff: false,
+                        is_binary: rec.is_binary,
+                        old_bytes: None,
+                        new_bytes: None,
+                        old_sha256: None,
+                        new_sha256: None,
+                        note: Some(err.to_string()),
+                        diff: None,
+                    });
+                }
+                Ok(Some(old_bytes)) => {
+                    has_changes = true;
+                    let on_disk_sha = hash_asset_bytes(&old_bytes, rec.is_binary);
+                    let tampered = on_disk_sha != rec.sha256;
+                    if tampered {
+                        has_conflicts = true;
+                    }
+                    asset_rows.push(InstallDiffAsset {
+                        key: key.clone(),
+                        path: rec.install_path.clone(),
+                        status: if tampered {
+                            "tampered_conflict"
+                        } else {
+                            "remove"
+                        }
+                        .into(),
+                        has_diff: true,
+                        is_binary: rec.is_binary,
+                        old_bytes: Some(old_bytes.len()),
+                        new_bytes: None,
+                        old_sha256: Some(on_disk_sha),
+                        new_sha256: None,
+                        note: Some(if tampered {
+                            "previous module path edited externally before shape swap; pass --adopt to replace".into()
+                        } else {
+                            "previous module path will be removed after shape swap".into()
+                        }),
+                        diff: None,
+                    });
+                }
+                Ok(None) => {}
+            }
+        }
+
+        match read_regular_optional(&install_path, &env.data_dir) {
+            Err(err) => {
+                has_conflicts = true;
+                asset_rows.push(InstallDiffAsset {
+                    key,
+                    path: install_path,
+                    status: "conflict".into(),
+                    has_diff: false,
+                    is_binary,
+                    old_bytes: None,
+                    new_bytes: Some(bytes.len()),
+                    old_sha256: None,
+                    new_sha256: Some(sha256),
+                    note: Some(err.to_string()),
+                    diff: None,
+                });
+            }
+            Ok(None) => {
+                has_changes = true;
+                let note = Some(format!(
+                    "new {} asset ({} B, sha256:{})",
+                    if is_binary { "binary" } else { "text" },
+                    bytes.len(),
+                    &sha256[..12.min(sha256.len())]
+                ));
+                asset_rows.push(InstallDiffAsset {
+                    key,
+                    path: install_path,
+                    status: "create".into(),
+                    has_diff: true,
+                    is_binary,
+                    old_bytes: None,
+                    new_bytes: Some(bytes.len()),
+                    old_sha256: None,
+                    new_sha256: Some(sha256),
+                    note,
+                    diff: None,
+                });
+            }
+            Ok(Some(existing)) => {
+                let rec = receipts.assets.get(&key);
+                let existing_sha_for_desired = hash_asset_bytes(&existing, is_binary);
+                let bytes_differ = existing != bytes;
+                if bytes_differ {
+                    has_changes = true;
+                }
+                let (status, note, conflict) = match rec {
+                    Some(r) if r.install_path == install_path => {
+                        let on_disk_sha_for_rec = hash_asset_bytes(&existing, r.is_binary);
+                        if on_disk_sha_for_rec != r.sha256 {
+                            (
+                                "tampered_conflict",
+                                Some("installed module asset was modified externally; review diff before passing --adopt".into()),
+                                true,
+                            )
+                        } else if bytes_differ {
+                            ("update", None, false)
+                        } else {
+                            if r.sha256 != sha256 {
+                                receipts_refresh_needed = true;
+                            }
+                            ("unchanged", None, false)
+                        }
+                    }
+                    _ => (
+                        "unreceipted_conflict",
+                        Some("existing installed module asset has no ownership receipt; inspect before passing --adopt".into()),
+                        true,
+                    ),
+                };
+                if conflict {
+                    has_conflicts = true;
+                }
+                let (diff, extra_note) = if bytes_differ {
+                    if is_binary {
+                        (
+                            None,
+                            Some(format!(
+                                "binary content differs: on-disk {} B (sha256:{}) -> compiled {} B (sha256:{})",
+                                existing.len(),
+                                &existing_sha_for_desired[..12.min(existing_sha_for_desired.len())],
+                                bytes.len(),
+                                &sha256[..12.min(sha256.len())]
+                            )),
+                        )
+                    } else {
+                        let old_text = normalize_newlines(&String::from_utf8_lossy(&existing));
+                        let new_text = normalize_newlines(&String::from_utf8_lossy(&bytes));
+                        (
+                            Some(unified_line_diff(
+                                &old_text,
+                                &new_text,
+                                "on-disk asset",
+                                "compiled asset",
+                            )),
+                            None,
+                        )
+                    }
+                } else {
+                    (None, None)
+                };
+                let final_note = match (note, extra_note) {
+                    (Some(a), Some(b)) => Some(format!("{a}; {b}")),
+                    (Some(a), None) => Some(a),
+                    (None, Some(b)) => Some(b),
+                    (None, None) => None,
+                };
+                asset_rows.push(InstallDiffAsset {
+                    key,
+                    path: install_path,
+                    status: status.into(),
+                    has_diff: bytes_differ,
+                    is_binary,
+                    old_bytes: Some(existing.len()),
+                    new_bytes: Some(bytes.len()),
+                    old_sha256: Some(existing_sha_for_desired),
+                    new_sha256: Some(sha256),
+                    note: final_note,
+                    diff,
+                });
+            }
+        }
+    }
+
+    for (key, rec) in &receipts.assets {
+        if active_asset_keys.contains(key) {
+            continue;
+        }
+        has_changes = true;
+        match read_regular_optional(&rec.install_path, &env.data_dir) {
+            Err(err) => {
+                has_conflicts = true;
+                asset_rows.push(InstallDiffAsset {
+                    key: key.clone(),
+                    path: rec.install_path.clone(),
+                    status: "conflict".into(),
+                    has_diff: false,
+                    is_binary: rec.is_binary,
+                    old_bytes: None,
+                    new_bytes: None,
+                    old_sha256: None,
+                    new_sha256: None,
+                    note: Some(err.to_string()),
+                    diff: None,
+                });
+            }
+            Ok(None) => {
+                asset_rows.push(InstallDiffAsset {
+                    key: key.clone(),
+                    path: rec.install_path.clone(),
+                    status: "drop_receipt_only".into(),
+                    has_diff: false,
+                    is_binary: rec.is_binary,
+                    old_bytes: None,
+                    new_bytes: None,
+                    old_sha256: None,
+                    new_sha256: None,
+                    note: Some("retired asset is already absent; receipt will be removed".into()),
+                    diff: None,
+                });
+            }
+            Ok(Some(existing)) => {
+                let on_disk_sha = hash_asset_bytes(&existing, rec.is_binary);
+                let tampered = on_disk_sha != rec.sha256;
+                if tampered {
+                    has_conflicts = true;
+                }
+                asset_rows.push(InstallDiffAsset {
+                    key: key.clone(),
+                    path: rec.install_path.clone(),
+                    status: if tampered {
+                        "tampered_conflict"
+                    } else {
+                        "remove"
+                    }
+                    .into(),
+                    has_diff: true,
+                    is_binary: rec.is_binary,
+                    old_bytes: Some(existing.len()),
+                    new_bytes: None,
+                    old_sha256: Some(on_disk_sha),
+                    new_sha256: None,
+                    note: Some(if tampered {
+                        "retired module asset was edited externally; refusing to delete without --adopt".into()
+                    } else {
+                        format!("retired asset ({} B) will be removed", existing.len())
+                    }),
+                    diff: None,
+                });
+            }
+        }
+    }
+
+    let ag_active = target_plan
+        .targets
+        .iter()
+        .any(|t| t.runtime == RuntimeKind::Antigravity);
+    let bridge_actions = if loaded.manifest.t3.link_antigravity && ag_active {
+        link_antigravity_bridges(env, &loaded.effective_t3_state_dir, false, false)?
+    } else {
+        Vec::new()
+    };
+    for b in &bridge_actions {
+        match b.outcome {
+            BridgeActionOutcome::WouldLink | BridgeActionOutcome::Linked => has_changes = true,
+            BridgeActionOutcome::SkippedConflict(_) | BridgeActionOutcome::FailedPrivilege(_) => {
+                has_conflicts = true;
+            }
+            BridgeActionOutcome::AlreadyLinked => {}
+        }
+    }
+    if receipts_refresh_needed {
+        has_changes = true;
+    }
+
     Ok(InstallDiffReport {
         report_schema: 1,
         command: "install".to_string(),
@@ -961,6 +1760,11 @@ pub fn diff_install(
         input_sha256: bundle.input_sha256.clone(),
         targets: rows,
         skipped_runtimes: target_plan.skipped.clone(),
+        assets: asset_rows,
+        retired_targets,
+        bridge_actions,
+        receipts_refresh_needed,
+        warnings: bundle.warnings.clone(),
     })
 }
 
@@ -971,47 +1775,57 @@ pub fn apply_install(
 ) -> Result<InstallPlan> {
     with_writer_lock(&env.lock_path(), &env.data_dir, || {
         let mut receipts = ReceiptStore::load(&env.receipts_path())?;
+        let mut override_backups = Vec::new();
 
         // Re-verify destinations right before writing (TOCTOU guard).
         for t in &plan.targets {
             let current = read_regular_optional(&t.path, &env.home_dir)?;
             if current != t.original_bytes {
-                return Err(KithError::OwnershipConflict {
-                    path: t.path.clone(),
-                    reason: "destination file changed on disk between preview and apply; rerun `kith install`".into(),
-                });
+                return Err(KithError::concurrent_conflict(
+                    &t.path,
+                    "destination file changed on disk between preview and apply; rerun `kith install`",
+                ));
+            }
+            if current.is_some() && read_unix_mode(&t.path)? != t.existing_mode {
+                return Err(KithError::concurrent_conflict(
+                    &t.path,
+                    "destination file permissions changed on disk between preview and apply; rerun `kith install`",
+                ));
             }
         }
         for rem in &plan.target_retirements {
             if !matches!(rem.action, TargetRetirementAction::DropReceiptOnly { .. }) {
                 let current = read_regular_optional(&rem.path, &env.home_dir)?;
                 if current != rem.original_bytes {
-                    return Err(KithError::OwnershipConflict {
-                        path: rem.path.clone(),
-                        reason: "retired destination file changed on disk between preview and apply; rerun `kith install`".into(),
-                    });
+                    return Err(KithError::concurrent_conflict(
+                        &rem.path,
+                        "retired destination file changed on disk between preview and apply; rerun `kith install`",
+                    ));
+                }
+                if current.is_some() && read_unix_mode(&rem.path)? != rem.existing_mode {
+                    return Err(KithError::concurrent_conflict(
+                        &rem.path,
+                        "retired destination file permissions changed on disk between preview and apply; rerun `kith install`",
+                    ));
                 }
             }
         }
         for a in &plan.assets {
             let current = read_regular_optional(&a.install_path, &env.data_dir)?;
             if current != a.original_bytes {
-                return Err(KithError::OwnershipConflict {
-                    path: a.install_path.clone(),
-                    reason: "installed module asset changed during apply; rerun `kith install`"
-                        .into(),
-                });
+                return Err(KithError::concurrent_conflict(
+                    &a.install_path,
+                    "installed module asset changed during apply; rerun `kith install`",
+                ));
             }
         }
         for rem in &plan.asset_removals {
             let current = read_regular_optional(&rem.install_path, &env.data_dir)?;
-            if current.as_deref() != Some(rem.expected_bytes.as_slice()) {
-                return Err(KithError::OwnershipConflict {
-                    path: rem.install_path.clone(),
-                    reason:
-                        "retired module asset changed on disk between preview and apply; rerun `kith install`"
-                            .into(),
-                });
+            if current != rem.expected_bytes {
+                return Err(KithError::concurrent_conflict(
+                    &rem.install_path,
+                    "retired module asset changed on disk between preview and apply; rerun `kith install`",
+                ));
             }
         }
 
@@ -1021,20 +1835,39 @@ pub fn apply_install(
             if !matches!(rem.action, TargetRetirementAction::DropReceiptOnly { .. }) {
                 let current = read_regular_optional(&rem.path, &env.home_dir)?;
                 if current != rem.original_bytes {
-                    return Err(KithError::OwnershipConflict {
+                    return Err(KithError::concurrent_conflict(
+                        &rem.path,
+                        "retired destination file changed on disk during apply; rerun `kith install`",
+                    ));
+                }
+                if rem.needs_override_backup
+                    && let Some(ref orig) = rem.original_bytes
+                {
+                    let saved = save_override_backup(
+                        &env.backups_dir(),
+                        rem.runtime.as_str(),
+                        rem.runtime.instruction_filename(),
+                        orig,
+                    )?;
+                    override_backups.push(OverrideBackup {
                         path: rem.path.clone(),
-                        reason: "retired destination file changed on disk during apply; rerun `kith install`".into(),
+                        backup_path: saved,
                     });
                 }
             }
+            let write_mode = rem.existing_mode.unwrap_or(0o600);
             match &rem.action {
                 TargetRetirementAction::DeleteFile => {
                     assert_safe_target(&rem.path, &env.home_dir)?;
                     std::fs::remove_file(&rem.path).map_err(|e| KithError::io(&rem.path, e))?;
                 }
+                TargetRetirementAction::RetainEmptyFile { .. } => {
+                    assert_safe_target(&rem.path, &env.home_dir)?;
+                    atomic_write(&rem.path, b"", write_mode)?;
+                }
                 TargetRetirementAction::Rewrite { new_content, .. } => {
                     assert_safe_target(&rem.path, &env.home_dir)?;
-                    atomic_write(&rem.path, new_content.as_bytes(), 0o600)?;
+                    atomic_write(&rem.path, new_content.as_bytes(), write_mode)?;
                 }
                 TargetRetirementAction::DropReceiptOnly { .. } => {}
             }
@@ -1046,15 +1879,25 @@ pub fn apply_install(
         let modules_root = env.modules_install_dir();
         for rem in &plan.asset_removals {
             let current = read_regular_optional(&rem.install_path, &env.data_dir)?;
-            if current.as_deref() != Some(rem.expected_bytes.as_slice()) {
-                return Err(KithError::OwnershipConflict {
-                    path: rem.install_path.clone(),
-                    reason: "retired module asset changed on disk during apply; refusing to drop receipt".into(),
-                });
+            if current != rem.expected_bytes {
+                return Err(KithError::concurrent_conflict(
+                    &rem.install_path,
+                    "retired module asset changed on disk during apply; refusing to drop receipt",
+                ));
             }
-            std::fs::remove_file(&rem.install_path)
-                .map_err(|e| KithError::io(&rem.install_path, e))?;
-            prune_empty_parents(&rem.install_path, &modules_root);
+            if let Some(ref expected) = rem.expected_bytes {
+                if rem.needs_override_backup {
+                    let saved =
+                        save_override_backup(&env.backups_dir(), "module", &rem.key, expected)?;
+                    override_backups.push(OverrideBackup {
+                        path: rem.install_path.clone(),
+                        backup_path: saved,
+                    });
+                }
+                std::fs::remove_file(&rem.install_path)
+                    .map_err(|e| KithError::io(&rem.install_path, e))?;
+                prune_empty_parents(&rem.install_path, &modules_root);
+            }
             if rem.remove_receipt {
                 receipts.assets.remove(&rem.key);
                 receipts.save(&env.receipts_path())?;
@@ -1066,9 +1909,18 @@ pub fn apply_install(
             if a.changed {
                 let current = read_regular_optional(&a.install_path, &env.data_dir)?;
                 if current != a.original_bytes {
-                    return Err(KithError::OwnershipConflict {
+                    return Err(KithError::concurrent_conflict(
+                        &a.install_path,
+                        "installed module asset changed on disk during apply; rerun `kith install`",
+                    ));
+                }
+                if a.needs_override_backup
+                    && let Some(ref orig) = a.original_bytes
+                {
+                    let saved = save_override_backup(&env.backups_dir(), "module", &a.key, orig)?;
+                    override_backups.push(OverrideBackup {
                         path: a.install_path.clone(),
-                        reason: "installed module asset changed on disk during apply; rerun `kith install`".into(),
+                        backup_path: saved,
                     });
                 }
                 assert_safe_target(&a.install_path, &env.data_dir)?;
@@ -1099,14 +1951,25 @@ pub fn apply_install(
             if mutated {
                 let current = read_regular_optional(&t.path, &env.home_dir)?;
                 if current != t.original_bytes {
-                    return Err(KithError::OwnershipConflict {
-                        path: t.path.clone(),
-                        reason:
-                            "destination file changed on disk during apply; rerun `kith install`"
-                                .into(),
-                    });
+                    return Err(KithError::concurrent_conflict(
+                        &t.path,
+                        "destination file changed on disk during apply; rerun `kith install`",
+                    ));
                 }
-                if t.needs_first_touch_backup
+                if t.needs_override_backup
+                    && let Some(ref orig) = t.original_bytes
+                {
+                    let saved = save_override_backup(
+                        &env.backups_dir(),
+                        t.runtime.as_str(),
+                        t.runtime.instruction_filename(),
+                        orig,
+                    )?;
+                    override_backups.push(OverrideBackup {
+                        path: t.path.clone(),
+                        backup_path: saved,
+                    });
+                } else if t.needs_first_touch_backup
                     && let Some(ref orig) = t.original_bytes
                 {
                     let saved = save_first_touch_backup(
@@ -1118,7 +1981,8 @@ pub fn apply_install(
                     backup_path = Some(saved);
                 }
                 assert_safe_target(&t.path, &env.home_dir)?;
-                atomic_write(&t.path, t.new_content.as_bytes(), 0o600)?;
+                let write_mode = t.existing_mode.unwrap_or(0o600);
+                atomic_write(&t.path, t.new_content.as_bytes(), write_mode)?;
             }
 
             receipts.targets.insert(
@@ -1135,9 +1999,12 @@ pub fn apply_install(
             }
         }
 
+        let receipts_changed = plan.has_changes() || !env.receipts_path().exists();
         receipts.input_sha256 = plan.input_sha256.clone();
         receipts.block_sha256 = plan.block_sha256.clone();
-        receipts.save(&env.receipts_path())?;
+        if receipts_changed {
+            receipts.save(&env.receipts_path())?;
+        }
 
         let ag_active = plan
             .targets
@@ -1145,22 +2012,51 @@ pub fn apply_install(
             .any(|t| t.runtime == RuntimeKind::Antigravity);
         if loaded.manifest.t3.link_antigravity && ag_active {
             plan.bridge_actions =
-                link_antigravity_bridges(env, &loaded.effective_t3_state_dir, true)?;
+                link_antigravity_bridges(env, &loaded.effective_t3_state_dir, true, false)?;
+            let mut recorded_bridge = false;
+            for b in &plan.bridge_actions {
+                if b.outcome == BridgeActionOutcome::Linked {
+                    receipts.bridge_links.insert(
+                        ReceiptStore::target_key(&b.link_path),
+                        BridgeLinkReceipt {
+                            target: b.target_path.clone(),
+                            state_dir: loaded.effective_t3_state_dir.clone(),
+                        },
+                    );
+                    recorded_bridge = true;
+                }
+            }
+            if recorded_bridge {
+                receipts.save(&env.receipts_path())?;
+            }
         }
 
+        plan.override_backups = override_backups;
         Ok(plan)
     })
 }
 
 enum PlannedUninstallTargetOp {
     DeleteFile {
+        runtime: RuntimeKind,
         path: PathBuf,
         expected_bytes: Vec<u8>,
+        needs_override_backup: bool,
+    },
+    RetainEmptyFile {
+        runtime: RuntimeKind,
+        path: PathBuf,
+        expected_bytes: Vec<u8>,
+        existing_mode: Option<u32>,
+        needs_override_backup: bool,
     },
     Rewrite {
+        runtime: RuntimeKind,
         path: PathBuf,
         expected_bytes: Vec<u8>,
+        existing_mode: Option<u32>,
         new_content: String,
+        needs_override_backup: bool,
     },
     DropReceiptOnly,
 }
@@ -1173,16 +2069,68 @@ struct PlannedUninstallAsset {
 struct PlannedUninstallAssetFile {
     path: PathBuf,
     expected_bytes: Vec<u8>,
+    needs_override_backup: bool,
 }
 
-pub fn uninstall(env: &KithEnv, apply: bool, force: bool) -> Result<Vec<UninstallItem>> {
-    let run = || -> Result<Vec<UninstallItem>> {
+struct PlannedUninstallBridge {
+    key: String,
+    link_path: PathBuf,
+    expected_target: PathBuf,
+    state_dir: PathBuf,
+    remove_symlink: bool,
+}
+
+pub fn uninstall(env: &KithEnv, apply: bool, force: bool) -> Result<UninstallOutcome> {
+    let run = || -> Result<UninstallOutcome> {
         let mut receipts = ReceiptStore::load(&env.receipts_path())?;
         let mut items = Vec::new();
+        let mut override_backups = Vec::new();
+        let mut planned_bridges: Vec<PlannedUninstallBridge> = Vec::new();
+        let mut bridges_being_removed: BTreeSet<PathBuf> = BTreeSet::new();
         let mut planned_targets: Vec<(String, PlannedUninstallTargetOp)> = Vec::new();
         let mut planned_assets: Vec<PlannedUninstallAsset> = Vec::new();
 
-        // Phase 1: preflight every target and asset BEFORE mutating anything on disk.
+        // Phase 1a: preflight kith-owned Antigravity bridge symlinks FIRST so we know which
+        // symlinks will be cleanly removed before checking for remaining unowned links.
+        for (key, rec) in &receipts.bridge_links {
+            let link_path = PathBuf::from(key);
+            let can_remove = validate_owned_bridge_symlink(&link_path, &rec.target, &rec.state_dir);
+            if can_remove {
+                bridges_being_removed.insert(link_path.clone());
+                items.push(UninstallItem {
+                    path: link_path.clone(),
+                    description: format!(
+                        "remove kith-created Antigravity bridge symlink (-> {})",
+                        rec.target.display()
+                    ),
+                    preserved_user_lines: 0,
+                });
+            } else {
+                items.push(UninstallItem {
+                    path: link_path.clone(),
+                    description: "drop bridge receipt (symlink absent or modified; left in place)"
+                        .into(),
+                    preserved_user_lines: 0,
+                });
+            }
+            planned_bridges.push(PlannedUninstallBridge {
+                key: key.clone(),
+                link_path,
+                expected_target: rec.target.clone(),
+                state_dir: rec.state_dir.clone(),
+                remove_symlink: can_remove,
+            });
+        }
+
+        let effective_t3_state_dir = resolve_uninstall_t3_state_dir(env);
+        let has_unowned_ag_bridge = has_unowned_antigravity_bridge(
+            env,
+            &effective_t3_state_dir,
+            &receipts,
+            &bridges_being_removed,
+        );
+
+        // Phase 1b: preflight every target and asset BEFORE mutating anything on disk.
         for (key, rec) in &receipts.targets {
             let path = PathBuf::from(key);
             if !path_within_root(&path, &env.home_dir) {
@@ -1198,6 +2146,7 @@ pub fn uninstall(env: &KithEnv, apply: bool, force: bool) -> Result<Vec<Uninstal
                 planned_targets.push((key.clone(), PlannedUninstallTargetOp::DropReceiptOnly));
                 continue;
             };
+            let existing_mode = read_unix_mode(&path)?;
             let text = String::from_utf8(bytes.clone()).map_err(|_| {
                 KithError::Config(format!("file is not valid UTF-8: {}", path.display()))
             })?;
@@ -1205,24 +2154,45 @@ pub fn uninstall(env: &KithEnv, apply: bool, force: bool) -> Result<Vec<Uninstal
             let mut op = PlannedUninstallTargetOp::DropReceiptOnly;
             if let Some((_, _, block)) = extract_block(&text, &path)? {
                 let on_disk_sha = sha256_hex(block.as_bytes());
-                if on_disk_sha != rec.block_sha256 && !force {
-                    return Err(KithError::OwnershipConflict {
-                        path,
-                        reason: "managed kith block was edited externally; refusing to remove without --force".into(),
-                    });
+                let mut needs_override_backup = false;
+                if on_disk_sha != rec.block_sha256 {
+                    if !force {
+                        return Err(KithError::uninstall_conflict(
+                            &path,
+                            "managed kith block was edited externally; refusing to remove without --force",
+                        ));
+                    }
+                    needs_override_backup = true;
                 }
                 match remove_block(&text, &path)? {
                     RemoveOutcome::NotPresent => {}
                     RemoveOutcome::DeleteFile => {
-                        items.push(UninstallItem {
-                            path: path.clone(),
-                            description: "remove file (contained only kith block)".into(),
-                            preserved_user_lines: 0,
-                        });
-                        op = PlannedUninstallTargetOp::DeleteFile {
-                            path: path.clone(),
-                            expected_bytes: bytes,
-                        };
+                        if rec.runtime == RuntimeKind::Antigravity && has_unowned_ag_bridge {
+                            items.push(UninstallItem {
+                                path: path.clone(),
+                                description: "clear kith block and keep empty file (unowned T3 Antigravity symlink still points here)".into(),
+                                preserved_user_lines: 0,
+                            });
+                            op = PlannedUninstallTargetOp::RetainEmptyFile {
+                                runtime: rec.runtime,
+                                path: path.clone(),
+                                expected_bytes: bytes,
+                                existing_mode,
+                                needs_override_backup,
+                            };
+                        } else {
+                            items.push(UninstallItem {
+                                path: path.clone(),
+                                description: "remove file (contained only kith block)".into(),
+                                preserved_user_lines: 0,
+                            });
+                            op = PlannedUninstallTargetOp::DeleteFile {
+                                runtime: rec.runtime,
+                                path: path.clone(),
+                                expected_bytes: bytes,
+                                needs_override_backup,
+                            };
+                        }
                     }
                     RemoveOutcome::Rewrite {
                         new_content,
@@ -1236,9 +2206,12 @@ pub fn uninstall(env: &KithEnv, apply: bool, force: bool) -> Result<Vec<Uninstal
                             preserved_user_lines,
                         });
                         op = PlannedUninstallTargetOp::Rewrite {
+                            runtime: rec.runtime,
                             path: path.clone(),
                             expected_bytes: bytes,
+                            existing_mode,
                             new_content,
+                            needs_override_backup,
                         };
                     }
                 }
@@ -1249,11 +2222,15 @@ pub fn uninstall(env: &KithEnv, apply: bool, force: bool) -> Result<Vec<Uninstal
         for (key, rec) in &receipts.assets {
             if let Some(bytes) = read_regular_optional(&rec.install_path, &env.data_dir)? {
                 let on_disk_sha = hash_asset_bytes(&bytes, rec.is_binary);
-                if on_disk_sha != rec.sha256 && !force {
-                    return Err(KithError::OwnershipConflict {
-                        path: rec.install_path.clone(),
-                        reason: "installed module asset was edited externally; refusing to remove without --force".into(),
-                    });
+                let mut needs_override_backup = false;
+                if on_disk_sha != rec.sha256 {
+                    if !force {
+                        return Err(KithError::uninstall_conflict(
+                            &rec.install_path,
+                            "installed module asset was edited externally; refusing to remove without --force",
+                        ));
+                    }
+                    needs_override_backup = true;
                 }
                 items.push(UninstallItem {
                     path: rec.install_path.clone(),
@@ -1265,6 +2242,7 @@ pub fn uninstall(env: &KithEnv, apply: bool, force: bool) -> Result<Vec<Uninstal
                     file: Some(PlannedUninstallAssetFile {
                         path: rec.install_path.clone(),
                         expected_bytes: bytes,
+                        needs_override_backup,
                     }),
                 });
             } else {
@@ -1275,40 +2253,118 @@ pub fn uninstall(env: &KithEnv, apply: bool, force: bool) -> Result<Vec<Uninstal
             }
         }
 
-        // Phase 2: apply validated mutations, re-verifying bytes immediately before each write/delete,
+        // Phase 2: apply validated mutations, re-verifying immediately before each write/delete,
         // and persist receipts incrementally.
         if apply {
+            // 2a. Remove kith-owned bridge symlinks BEFORE deleting target instruction files.
+            for br in planned_bridges {
+                if br.remove_symlink
+                    && validate_owned_bridge_symlink(
+                        &br.link_path,
+                        &br.expected_target,
+                        &br.state_dir,
+                    )
+                {
+                    std::fs::remove_file(&br.link_path)
+                        .map_err(|e| KithError::io(&br.link_path, e))?;
+                }
+                receipts.bridge_links.remove(&br.key);
+                receipts.save(&env.receipts_path())?;
+            }
+
             let modules_root = env.modules_install_dir();
             for (key, op) in planned_targets {
                 match op {
                     PlannedUninstallTargetOp::DeleteFile {
+                        runtime,
                         path,
                         expected_bytes,
+                        needs_override_backup,
                     } => {
                         let current = read_regular_optional(&path, &env.home_dir)?;
                         if current.as_deref() != Some(expected_bytes.as_slice()) {
-                            return Err(KithError::OwnershipConflict {
-                                path,
-                                reason: "target file changed on disk during uninstall; rerun `kith uninstall`".into(),
+                            return Err(KithError::concurrent_conflict(
+                                &path,
+                                "target file changed on disk during uninstall; rerun `kith uninstall`",
+                            ));
+                        }
+                        if needs_override_backup {
+                            let saved = save_override_backup(
+                                &env.backups_dir(),
+                                runtime.as_str(),
+                                runtime.instruction_filename(),
+                                &expected_bytes,
+                            )?;
+                            override_backups.push(OverrideBackup {
+                                path: path.clone(),
+                                backup_path: saved,
                             });
                         }
                         assert_safe_target(&path, &env.home_dir)?;
                         std::fs::remove_file(&path).map_err(|e| KithError::io(&path, e))?;
                     }
-                    PlannedUninstallTargetOp::Rewrite {
+                    PlannedUninstallTargetOp::RetainEmptyFile {
+                        runtime,
                         path,
                         expected_bytes,
-                        new_content,
+                        existing_mode,
+                        needs_override_backup,
                     } => {
                         let current = read_regular_optional(&path, &env.home_dir)?;
                         if current.as_deref() != Some(expected_bytes.as_slice()) {
-                            return Err(KithError::OwnershipConflict {
-                                path,
-                                reason: "target file changed on disk during uninstall; rerun `kith uninstall`".into(),
+                            return Err(KithError::concurrent_conflict(
+                                &path,
+                                "target file changed on disk during uninstall; rerun `kith uninstall`",
+                            ));
+                        }
+                        if needs_override_backup {
+                            let saved = save_override_backup(
+                                &env.backups_dir(),
+                                runtime.as_str(),
+                                runtime.instruction_filename(),
+                                &expected_bytes,
+                            )?;
+                            override_backups.push(OverrideBackup {
+                                path: path.clone(),
+                                backup_path: saved,
                             });
                         }
                         assert_safe_target(&path, &env.home_dir)?;
-                        atomic_write(&path, new_content.as_bytes(), 0o600)?;
+                        atomic_write(&path, b"", existing_mode.unwrap_or(0o600))?;
+                    }
+                    PlannedUninstallTargetOp::Rewrite {
+                        runtime,
+                        path,
+                        expected_bytes,
+                        existing_mode,
+                        new_content,
+                        needs_override_backup,
+                    } => {
+                        let current = read_regular_optional(&path, &env.home_dir)?;
+                        if current.as_deref() != Some(expected_bytes.as_slice()) {
+                            return Err(KithError::concurrent_conflict(
+                                &path,
+                                "target file changed on disk during uninstall; rerun `kith uninstall`",
+                            ));
+                        }
+                        if needs_override_backup {
+                            let saved = save_override_backup(
+                                &env.backups_dir(),
+                                runtime.as_str(),
+                                runtime.instruction_filename(),
+                                &expected_bytes,
+                            )?;
+                            override_backups.push(OverrideBackup {
+                                path: path.clone(),
+                                backup_path: saved,
+                            });
+                        }
+                        assert_safe_target(&path, &env.home_dir)?;
+                        atomic_write(
+                            &path,
+                            new_content.as_bytes(),
+                            existing_mode.unwrap_or(0o600),
+                        )?;
                     }
                     PlannedUninstallTargetOp::DropReceiptOnly => {}
                 }
@@ -1319,13 +2375,26 @@ pub fn uninstall(env: &KithEnv, apply: bool, force: bool) -> Result<Vec<Uninstal
                 if let Some(PlannedUninstallAssetFile {
                     path,
                     expected_bytes,
+                    needs_override_backup,
                 }) = asset.file
                 {
                     let current = read_regular_optional(&path, &env.data_dir)?;
                     if current.as_deref() != Some(expected_bytes.as_slice()) {
-                        return Err(KithError::OwnershipConflict {
-                            path,
-                            reason: "installed module asset changed on disk during uninstall; rerun `kith uninstall`".into(),
+                        return Err(KithError::concurrent_conflict(
+                            &path,
+                            "installed module asset changed on disk during uninstall; rerun `kith uninstall`",
+                        ));
+                    }
+                    if needs_override_backup {
+                        let saved = save_override_backup(
+                            &env.backups_dir(),
+                            "module",
+                            &asset.key,
+                            &expected_bytes,
+                        )?;
+                        override_backups.push(OverrideBackup {
+                            path: path.clone(),
+                            backup_path: saved,
                         });
                     }
                     assert_safe_target(&path, &env.data_dir)?;
@@ -1337,7 +2406,10 @@ pub fn uninstall(env: &KithEnv, apply: bool, force: bool) -> Result<Vec<Uninstal
             }
         }
 
-        Ok(items)
+        Ok(UninstallOutcome {
+            items,
+            override_backups,
+        })
     };
 
     if apply {
@@ -1345,6 +2417,56 @@ pub fn uninstall(env: &KithEnv, apply: bool, force: bool) -> Result<Vec<Uninstal
     } else {
         run()
     }
+}
+
+fn validate_owned_bridge_symlink(
+    link_path: &Path,
+    expected_target: &Path,
+    state_dir: &Path,
+) -> bool {
+    let Some(parent) = link_path.parent() else {
+        return false;
+    };
+    if assert_safe_target(parent, state_dir).is_err() {
+        return false;
+    }
+    let Ok(meta) = std::fs::symlink_metadata(link_path) else {
+        return false;
+    };
+    if !meta.file_type().is_symlink() {
+        return false;
+    }
+    std::fs::read_link(link_path).is_ok_and(|target| target == expected_target)
+}
+
+fn resolve_uninstall_t3_state_dir(env: &KithEnv) -> PathBuf {
+    let manifest_path = env.config_dir.join("kith.toml");
+    if manifest_path.exists()
+        && let Ok(loaded) = LoadedConfig::load(env, &[])
+    {
+        return loaded.effective_t3_state_dir;
+    }
+    env.t3_state_dir.clone()
+}
+
+fn has_unowned_antigravity_bridge(
+    env: &KithEnv,
+    state_dir: &Path,
+    receipts: &ReceiptStore,
+    removing_links: &BTreeSet<PathBuf>,
+) -> bool {
+    let discovery = discover_t3(env, state_dir);
+    for home in discovery.antigravity_homes {
+        if home.state == AntigravityBridgeState::Linked
+            && !removing_links.contains(&home.agents_link_path)
+            && !receipts
+                .bridge_links
+                .contains_key(&ReceiptStore::target_key(&home.agents_link_path))
+        {
+            return true;
+        }
+    }
+    false
 }
 
 fn unified_line_diff(old: &str, new: &str, old_label: &str, new_label: &str) -> String {
@@ -1359,20 +2481,21 @@ fn unified_line_diff(old: &str, new: &str, old_label: &str, new_label: &str) -> 
         new.lines().collect()
     };
 
-    let mut out = format!("--- {old_label}\n+++ {new_label}\n");
+    let out = format!("--- {old_label}\n+++ {new_label}\n");
     if old_lines
         .len()
         .checked_mul(new_lines.len())
         .is_none_or(|p| p > 250_000)
     {
         // Fallback for unusually large blocks to keep diff computation fast and bounded.
+        let mut raw_lines = Vec::with_capacity(old_lines.len() + new_lines.len());
         for l in &old_lines {
-            out.push_str(&format!("-{l}\n"));
+            raw_lines.push(format!("-{l}"));
         }
         for l in &new_lines {
-            out.push_str(&format!("+{l}\n"));
+            raw_lines.push(format!("+{l}"));
         }
-        return out;
+        return finish_bounded_diff(out, &raw_lines);
     }
 
     let n = old_lines.len();
@@ -1442,6 +2565,7 @@ fn unified_line_diff(old: &str, new: &str, old_label: &str, new_label: &str) -> 
         }
     }
 
+    let mut rendered_lines = Vec::new();
     for (start, end) in hunks {
         let old_start = edits[..start]
             .iter()
@@ -1461,18 +2585,37 @@ fn unified_line_diff(old: &str, new: &str, old_label: &str, new_label: &str) -> 
             .iter()
             .filter(|e| !matches!(e, Edit::Delete(_)))
             .count();
-        out.push_str(&format!(
-            "@@ -{old_start},{old_count} +{new_start},{new_count} @@\n"
+        rendered_lines.push(format!(
+            "@@ -{old_start},{old_count} +{new_start},{new_count} @@"
         ));
         for e in &edits[start..end] {
             match e {
-                Edit::Equal(l) => out.push_str(&format!(" {l}\n")),
-                Edit::Delete(l) => out.push_str(&format!("-{l}\n")),
-                Edit::Insert(l) => out.push_str(&format!("+{l}\n")),
+                Edit::Equal(l) => rendered_lines.push(format!(" {l}")),
+                Edit::Delete(l) => rendered_lines.push(format!("-{l}")),
+                Edit::Insert(l) => rendered_lines.push(format!("+{l}")),
             }
         }
     }
 
+    finish_bounded_diff(out, &rendered_lines)
+}
+
+fn finish_bounded_diff(mut out: String, lines: &[String]) -> String {
+    if lines.len() <= MAX_DIFF_LINES {
+        for l in lines {
+            out.push_str(l);
+            out.push('\n');
+        }
+    } else {
+        for l in &lines[..MAX_DIFF_LINES] {
+            out.push_str(l);
+            out.push('\n');
+        }
+        out.push_str(&format!(
+            "... (truncated {} more diff lines; inspect files directly for full content)\n",
+            lines.len() - MAX_DIFF_LINES
+        ));
+    }
     out
 }
 
