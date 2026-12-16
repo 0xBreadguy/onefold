@@ -3,7 +3,10 @@ use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 
-use crate::config::{ANTIGRAVITY_RULE_BYTE_LIMIT, LoadedConfig, RuntimeKind};
+use crate::config::{
+    ANTIGRAVITY_RULE_BYTE_LIMIT, LoadedConfig, OPENCODE_RULE_BYTE_LIMIT, RuntimeKind,
+};
+use crate::doctor::collect_runtime_warnings;
 use crate::env::OnefoldEnv;
 use crate::error::{OnefoldError, Result};
 use crate::fs_safe::{
@@ -829,6 +832,13 @@ pub fn plan_install(
                 limit: ANTIGRAVITY_RULE_BYTE_LIMIT,
             });
         }
+        if target.runtime == RuntimeKind::Opencode && total_bytes > OPENCODE_RULE_BYTE_LIMIT {
+            return Err(OnefoldError::OpencodeCapExceeded {
+                path: target.instruction_path.clone(),
+                bytes: total_bytes,
+                limit: OPENCODE_RULE_BYTE_LIMIT,
+            });
+        }
 
         let needs_first_touch_backup = original_bytes.is_some()
             && existing_receipt.is_none()
@@ -1170,12 +1180,14 @@ pub fn plan_install(
         )));
     }
 
-    let bridge_actions = if loaded.manifest.t3.link_antigravity && ag_active {
-        link_antigravity_bridges(env, &loaded.effective_t3_state_dir, false, false)?
-    } else {
-        retired_bridge_actions
-    };
+    let bridge_actions =
+        if loaded.manifest.t3.discover && loaded.manifest.t3.link_antigravity && ag_active {
+            link_antigravity_bridges(env, &loaded.effective_t3_state_dir, false, false)?
+        } else {
+            retired_bridge_actions
+        };
     let unlinked_antigravity_homes = if ag_active
+        && loaded.manifest.t3.discover
         && !loaded.manifest.t3.link_antigravity
         && !loaded.host_disabled_antigravity_link
     {
@@ -1193,6 +1205,9 @@ pub fn plan_install(
         0
     };
 
+    let mut warnings = bundle.warnings.clone();
+    warnings.extend(collect_runtime_warnings(env, loaded, bundle, target_plan));
+
     Ok(InstallPlan {
         config_dir: env.config_dir.clone(),
         layer_labels: bundle.layer_labels.clone(),
@@ -1207,7 +1222,7 @@ pub fn plan_install(
         bridge_removals,
         receipts_refresh_needed,
         unlinked_antigravity_homes,
-        warnings: bundle.warnings.clone(),
+        warnings,
         override_backups: Vec::new(),
         base_input_sha256: bundle.base_input_sha256.clone(),
         block_sha256: bundle.block_sha256.clone(),
@@ -1264,8 +1279,22 @@ pub fn diff_install(
             .map(|o| o.new_content)
             .unwrap_or_else(|_| format!("{}\n", rt_block.content));
             let projected_bytes = created_content.len();
-            let cap_conflict = target.runtime == RuntimeKind::Antigravity
-                && projected_bytes > ANTIGRAVITY_RULE_BYTE_LIMIT;
+            let cap_note = if target.runtime == RuntimeKind::Antigravity
+                && projected_bytes > ANTIGRAVITY_RULE_BYTE_LIMIT
+            {
+                Some(format!(
+                    "exceeds Antigravity {ANTIGRAVITY_RULE_BYTE_LIMIT} B limit ({projected_bytes} B)"
+                ))
+            } else if target.runtime == RuntimeKind::Opencode
+                && projected_bytes > OPENCODE_RULE_BYTE_LIMIT
+            {
+                Some(format!(
+                    "exceeds OpenCode {OPENCODE_RULE_BYTE_LIMIT} B limit ({projected_bytes} B)"
+                ))
+            } else {
+                None
+            };
+            let cap_conflict = cap_note.is_some();
             if cap_conflict {
                 has_conflicts = true;
             }
@@ -1281,11 +1310,7 @@ pub fn diff_install(
                 path: target.instruction_path.clone(),
                 status: if cap_conflict { "conflict" } else { "create" }.into(),
                 has_diff: true,
-                note: cap_conflict.then(|| {
-                    format!(
-                        "exceeds Antigravity {ANTIGRAVITY_RULE_BYTE_LIMIT} B limit ({projected_bytes} B)"
-                    )
-                }),
+                note: cap_note,
                 diff: Some(diff),
             });
             continue;
@@ -1333,6 +1358,13 @@ pub fn diff_install(
             {
                 Some(format!(
                     "projected file exceeds Antigravity {ANTIGRAVITY_RULE_BYTE_LIMIT} B limit ({} B)",
+                    s.new_content.len()
+                ))
+            } else if target.runtime == RuntimeKind::Opencode
+                && s.new_content.len() > OPENCODE_RULE_BYTE_LIMIT
+            {
+                Some(format!(
+                    "projected file exceeds OpenCode {OPENCODE_RULE_BYTE_LIMIT} B limit ({} B)",
                     s.new_content.len()
                 ))
             } else if target.runtime == RuntimeKind::Cursor
@@ -1858,11 +1890,12 @@ pub fn diff_install(
         }
     }
 
-    let bridge_actions = if loaded.manifest.t3.link_antigravity && ag_active {
-        link_antigravity_bridges(env, &loaded.effective_t3_state_dir, false, false)?
-    } else {
-        diff_retired_bridge_actions
-    };
+    let bridge_actions =
+        if loaded.manifest.t3.discover && loaded.manifest.t3.link_antigravity && ag_active {
+            link_antigravity_bridges(env, &loaded.effective_t3_state_dir, false, false)?
+        } else {
+            diff_retired_bridge_actions
+        };
     for b in &bridge_actions {
         match b.outcome {
             BridgeActionOutcome::WouldLink
@@ -1878,6 +1911,9 @@ pub fn diff_install(
     if receipts_refresh_needed {
         has_changes = true;
     }
+
+    let mut warnings = bundle.warnings.clone();
+    warnings.extend(collect_runtime_warnings(env, loaded, bundle, target_plan));
 
     Ok(InstallDiffReport {
         report_schema: 1,
@@ -1898,7 +1934,7 @@ pub fn diff_install(
         retired_targets,
         bridge_actions,
         receipts_refresh_needed,
-        warnings: bundle.warnings.clone(),
+        warnings,
     })
 }
 
@@ -2171,7 +2207,7 @@ pub fn apply_install(
             .targets
             .iter()
             .any(|t| t.runtime == RuntimeKind::Antigravity);
-        if loaded.manifest.t3.link_antigravity && ag_active {
+        if loaded.manifest.t3.discover && loaded.manifest.t3.link_antigravity && ag_active {
             let receipts_path = env.receipts_path();
             let state_dir = loaded.effective_t3_state_dir.clone();
             plan.bridge_actions =

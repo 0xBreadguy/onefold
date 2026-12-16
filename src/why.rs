@@ -338,18 +338,20 @@ pub fn run_why(
         });
 
         if let Some(doc_row) = doctor.targets.iter().find(|t| t.runtime == row.runtime) {
-            if doc_row.health != TargetHealth::Ok {
+            if doc_row.health != TargetHealth::Ok || !doc_row.findings.is_empty() {
                 overall_ok = false;
-                let action_hint = match doc_row.health {
-                    TargetHealth::Tampered | TargetHealth::Conflict => {
-                        "inspect with `onefold doctor` / `onefold install --diff`"
-                    }
-                    _ => "run `onefold doctor` / `onefold install --apply`",
-                };
-                warnings.push(format!(
-                    "live install state is `{}` — {action_hint}",
-                    doc_row.health.as_str()
-                ));
+                if doc_row.health != TargetHealth::Ok {
+                    let action_hint = match doc_row.health {
+                        TargetHealth::Tampered | TargetHealth::Conflict => {
+                            "inspect with `onefold doctor` / `onefold install --diff`"
+                        }
+                        _ => "run `onefold doctor` / `onefold install --apply`",
+                    };
+                    warnings.push(format!(
+                        "live install state is `{}` — {action_hint}",
+                        doc_row.health.as_str()
+                    ));
+                }
             }
             for f in &doc_row.findings {
                 warnings.push(f.clone());
@@ -404,7 +406,7 @@ pub fn run_why(
         query_terms,
         runtimes,
         skipped_runtimes: target_plan.skipped.clone(),
-        warnings: bundle.warnings.clone(),
+        warnings: doctor.warnings,
     })
 }
 

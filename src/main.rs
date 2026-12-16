@@ -336,14 +336,6 @@ fn run(cli: Cli) -> onefold::error::Result<ExitCode> {
         Commands::Why(args) => {
             let loaded = LoadedConfig::load(&env, &args.overlays)?;
             let bundle = render_bundle(&env, &loaded)?;
-            if let Some(rt) = args.runtime
-                && !bundle.blocks_by_runtime.contains_key(&rt)
-            {
-                return Err(OnefoldError::Config(format!(
-                    "runtime '{rt}' is not enabled in {}",
-                    loaded.manifest_path.display()
-                )));
-            }
             let target_plan = resolve_targets(&env, &loaded);
             let report = run_why(
                 &env,
