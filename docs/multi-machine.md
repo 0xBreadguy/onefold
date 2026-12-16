@@ -69,7 +69,7 @@ cargo install --locked --git https://github.com/0xBreadguy/onefold --tag v0.2.2
 
 By default, `onefold` intersects the `runtimes` listed in `onefold.toml` with the runtimes actually present on the current machine:
 
-- A runtime is **present** if its config directory exists (`~/.codex`, `~/.claude`, `~/.config/opencode`, `~/.gemini/config`, `~/.cursor`, or opt-in `~/.grok`) **or** T3 Code discovery finds an enabled provider instance / profile home for it.
+- A runtime is **present** if its config directory exists (`~/.codex`, `~/.claude`, `~/.config/opencode`, `~/.gemini/config`, `~/.cursor`, or opt-in `~/.grok`, `~/.pi/agent`, `~/.kiro`) **or** T3 Code discovery finds an enabled provider instance / profile home for it. Additional account/profile homes can be opted in per host with `[[extra_homes]]` in `host.toml`.
 - `onefold` **never creates unused runtime directories** (such as `~/.cursor/` on a headless server that only runs Codex and Claude).
 - Absent runtimes appear explicitly as `skipped` in `onefold install`, `onefold render --explain`, and `onefold doctor`.
 - To opt a brand-new runtime in before its first launch, either run the tool once, create its directory (`mkdir -p ~/.codex`), or declare `runtimes` explicitly in `host.toml`.

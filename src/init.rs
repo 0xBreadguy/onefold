@@ -33,6 +33,8 @@ pub struct DiscoveredInstructionFile {
     pub bytes: usize,
     pub lines: usize,
     pub has_onefold_block: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub inspection_error: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -88,10 +90,12 @@ impl InitReport {
             out.push_str("  (none found)\n");
         } else {
             for f in &self.discovered_files {
-                let block_note = if f.has_onefold_block {
-                    " [contains onefold block]"
+                let block_note = if let Some(ref err) = f.inspection_error {
+                    format!(" [inspection warning: {err}]")
+                } else if f.has_onefold_block {
+                    " [contains onefold block]".to_string()
                 } else {
-                    " [preserved outside onefold block on install]"
+                    " [preserved outside onefold block on install]".to_string()
                 };
                 out.push_str(&format!(
                     "  - {:<12} {} ({} lines, {} B){}\n",
@@ -369,17 +373,48 @@ pub fn scan_existing_runtime_files(env: &OnefoldEnv) -> Vec<DiscoveredInstructio
     let mut found = Vec::new();
     for &rt in RuntimeKind::ALL {
         let path = rt.default_instruction_path(&env.home_dir);
-        if let Ok(Some(bytes)) = read_regular_optional(&path, &env.home_dir)
-            && let Ok(text) = String::from_utf8(bytes)
-        {
-            let has_onefold_block = extract_block(&text, &path).ok().flatten().is_some();
-            found.push(DiscoveredInstructionFile {
-                runtime: rt,
-                path,
-                bytes: text.len(),
-                lines: text.lines().count(),
-                has_onefold_block,
-            });
+        match read_regular_optional(&path, &env.home_dir) {
+            Ok(None) => {}
+            Ok(Some(bytes)) => match String::from_utf8(bytes) {
+                Ok(text) => match extract_block(&text, &path) {
+                    Ok(opt) => found.push(DiscoveredInstructionFile {
+                        runtime: rt,
+                        path,
+                        bytes: text.len(),
+                        lines: text.lines().count(),
+                        has_onefold_block: opt.is_some(),
+                        inspection_error: None,
+                    }),
+                    Err(err) => found.push(DiscoveredInstructionFile {
+                        runtime: rt,
+                        path,
+                        bytes: text.len(),
+                        lines: text.lines().count(),
+                        has_onefold_block: false,
+                        inspection_error: Some(err.to_string()),
+                    }),
+                },
+                Err(_) => found.push(DiscoveredInstructionFile {
+                    runtime: rt,
+                    path,
+                    bytes: 0,
+                    lines: 0,
+                    has_onefold_block: false,
+                    inspection_error: Some("file is not valid UTF-8".into()),
+                }),
+            },
+            Err(err) => {
+                if std::fs::symlink_metadata(&path).is_ok() {
+                    found.push(DiscoveredInstructionFile {
+                        runtime: rt,
+                        path,
+                        bytes: 0,
+                        lines: 0,
+                        has_onefold_block: false,
+                        inspection_error: Some(err.to_string()),
+                    });
+                }
+            }
         }
     }
     found

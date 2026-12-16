@@ -203,8 +203,8 @@ Two simple rules of thumb: **if it grows every week, put it in a memory MCP (not
 <details>
 <summary><strong>See every file <code>onefold</code> reads and writes</strong></summary>
 
-- **Reads:** `~/.config/onefold/` (`onefold.toml`, `core.md`, `modules/`), `~/.local/share/onefold/host.toml`, any configured flat overlays, and (read-only) `~/.t3/userdata/settings.json`, Codex shadow homes, and `~/.grok/config.toml` `[compat]` flags (for duplicate-load warnings).
-- **Writes (only on `--apply`):** marked blocks inside native global instruction files (`~/.codex/AGENTS.md`, `~/.claude/CLAUDE.md`, `~/.config/opencode/AGENTS.md`, `~/.gemini/config/AGENTS.md`, `~/.cursor/rules/onefold.mdc` with `alwaysApply: true`, plus opt-in `~/.grok/AGENTS.md`), installed Tier 2 assets under `~/.local/share/onefold/modules/`, backups under `~/.local/share/onefold/backups/`, and receipts in `~/.local/share/onefold/receipts.json`.
+- **Reads:** `~/.config/onefold/` (`onefold.toml`, `core.md`, `modules/`), `~/.local/share/onefold/host.toml`, any configured flat overlays, and (read-only) `~/.t3/userdata/settings.json`, Codex shadow homes, `~/.grok/config.toml` `[compat]` flags, and `~/.config/opencode/opencode.json` `instructions` entries (for duplicate-load diagnostics).
+- **Writes (only on `--apply`):** marked blocks inside native global instruction files (`~/.codex/AGENTS.md`, `~/.claude/CLAUDE.md`, `~/.config/opencode/AGENTS.md`, `~/.gemini/config/AGENTS.md`, `~/.cursor/rules/onefold.mdc` with `alwaysApply: true`, plus opt-in `~/.grok/AGENTS.md`, `~/.pi/agent/AGENTS.md`, `~/.kiro/steering/onefold.md`, and any `[[extra_homes]]` declared in `host.toml`), installed Tier 2 assets under `~/.local/share/onefold/modules/`, backups under `~/.local/share/onefold/backups/`, and receipts in `~/.local/share/onefold/receipts.json`.
 - **Opt-in only (`onefold t3 link-antigravity --apply`):** symlinks T3 Antigravity profile homes back to `~/.gemini/config/AGENTS.md` (fail-closed; never overwrites regular files; cleanly removed on uninstall or when Antigravity is retired).
 
 </details>

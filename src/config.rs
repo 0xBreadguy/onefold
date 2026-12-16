@@ -5,12 +5,16 @@ use std::str::FromStr;
 
 use serde::{Deserialize, Serialize};
 
-use crate::env::{OnefoldEnv, expand_tilde};
+use crate::env::{OnefoldEnv, absolutize_path, expand_tilde};
 use crate::error::{OnefoldError, Result};
-use crate::fs_safe::{MAX_CONFIG_FILE_BYTES, read_bounded_bytes, read_bounded_string};
+use crate::fs_safe::{
+    MAX_CONFIG_FILE_BYTES, assert_safe_target, read_bounded_bytes, read_bounded_string,
+};
 
 pub const CURRENT_MANIFEST_SCHEMA: u32 = 1;
 pub const ANTIGRAVITY_RULE_BYTE_LIMIT: usize = 24_000;
+/// OpenCode (>= 2.5) silently drops global instruction files exceeding 512 KiB.
+pub const OPENCODE_RULE_BYTE_LIMIT: usize = 524_288;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -21,6 +25,8 @@ pub enum RuntimeKind {
     Antigravity,
     Cursor,
     Grok,
+    Pi,
+    Kiro,
 }
 
 impl RuntimeKind {
@@ -32,12 +38,13 @@ impl RuntimeKind {
         RuntimeKind::Antigravity,
         RuntimeKind::Cursor,
         RuntimeKind::Grok,
+        RuntimeKind::Pi,
+        RuntimeKind::Kiro,
     ];
 
     /// Default runtimes written by `onefold init` and used when `runtimes` is omitted.
-    /// Standalone `grok` (`~/.grok/AGENTS.md`) remains supported as opt-in because T3 Code's
-    /// active Grok Build provider uses `cursor` (`~/.cursor/rules/onefold.mdc`) and standalone
-    /// `grok` reads `~/.cursor/rules/onefold.mdc` and `~/.claude/CLAUDE.md` by default.
+    /// Opt-in runtimes (`grok`, `pi`, `kiro`) remain supported when explicitly enabled in
+    /// `onefold.toml` or `host.toml`.
     pub const DEFAULT_RUNTIMES: &'static [RuntimeKind] = &[
         RuntimeKind::Codex,
         RuntimeKind::Claude,
@@ -54,6 +61,8 @@ impl RuntimeKind {
             RuntimeKind::Antigravity => "antigravity",
             RuntimeKind::Cursor => "cursor",
             RuntimeKind::Grok => "grok",
+            RuntimeKind::Pi => "pi",
+            RuntimeKind::Kiro => "kiro",
         }
     }
 
@@ -61,10 +70,12 @@ impl RuntimeKind {
         match self {
             RuntimeKind::Claude => "CLAUDE.md",
             RuntimeKind::Cursor => "onefold.mdc",
+            RuntimeKind::Kiro => "onefold.md",
             RuntimeKind::Codex
             | RuntimeKind::Opencode
             | RuntimeKind::Antigravity
-            | RuntimeKind::Grok => "AGENTS.md",
+            | RuntimeKind::Grok
+            | RuntimeKind::Pi => "AGENTS.md",
         }
     }
 
@@ -76,19 +87,23 @@ impl RuntimeKind {
             RuntimeKind::Antigravity => home_dir.join(".gemini").join("config"),
             RuntimeKind::Cursor => home_dir.join(".cursor"),
             RuntimeKind::Grok => home_dir.join(".grok"),
+            RuntimeKind::Pi => home_dir.join(".pi").join("agent"),
+            RuntimeKind::Kiro => home_dir.join(".kiro"),
+        }
+    }
+
+    pub fn instruction_path_for_home(self, config_home: &Path) -> PathBuf {
+        match self {
+            RuntimeKind::Cursor => config_home.join("rules").join(self.instruction_filename()),
+            RuntimeKind::Kiro => config_home
+                .join("steering")
+                .join(self.instruction_filename()),
+            _ => config_home.join(self.instruction_filename()),
         }
     }
 
     pub fn default_instruction_path(self, home_dir: &Path) -> PathBuf {
-        match self {
-            RuntimeKind::Cursor => self
-                .default_config_home(home_dir)
-                .join("rules")
-                .join(self.instruction_filename()),
-            _ => self
-                .default_config_home(home_dir)
-                .join(self.instruction_filename()),
-        }
+        self.instruction_path_for_home(&self.default_config_home(home_dir))
     }
 
     pub fn default_preamble(self) -> Option<&'static str> {
@@ -106,6 +121,8 @@ impl RuntimeKind {
             RuntimeKind::Antigravity => &["agy"],
             RuntimeKind::Cursor => &["cursor-agent", "cursor"],
             RuntimeKind::Grok => &["grok"],
+            RuntimeKind::Pi => &["pi"],
+            RuntimeKind::Kiro => &["kiro-cli", "kiro"],
         }
     }
 }
@@ -127,6 +144,9 @@ pub const KNOWN_RUNTIME_ALIASES: &[(&str, &str)] = &[
     ("cursor-agent", "cursor"),
     ("grok", "grok"),
     ("grok-build", "grok"),
+    ("pi", "pi"),
+    ("kiro", "kiro"),
+    ("kiro-cli", "kiro"),
 ];
 
 /// Suggest a known runtime name when `raw` looks like a close typo (Damerau-Levenshtein
@@ -185,8 +205,10 @@ impl FromStr for RuntimeKind {
             "antigravity" | "agy" => Ok(RuntimeKind::Antigravity),
             "cursor" | "cursor-agent" => Ok(RuntimeKind::Cursor),
             "grok" | "grok-build" => Ok(RuntimeKind::Grok),
+            "pi" => Ok(RuntimeKind::Pi),
+            "kiro" | "kiro-cli" => Ok(RuntimeKind::Kiro),
             other => Err(OnefoldError::Config(format!(
-                "unknown runtime '{other}' (expected one of: codex, claude, opencode, antigravity, cursor, grok)"
+                "unknown runtime '{other}' (expected one of: codex, claude, opencode, antigravity, cursor, grok, pi, kiro)"
             ))),
         }
     }
@@ -256,6 +278,20 @@ pub struct HostT3Overrides {
     pub state_dir: Option<String>,
 }
 
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ExtraHomeSpec {
+    runtime: String,
+    path: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct ResolvedExtraHome {
+    pub runtime: RuntimeKind,
+    pub config_home: PathBuf,
+    pub instruction_path: PathBuf,
+}
+
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RawHostConfig {
@@ -265,6 +301,8 @@ struct RawHostConfig {
     runtimes: Option<Vec<String>>,
     #[serde(default)]
     skip_runtimes: Option<Vec<String>>,
+    #[serde(default)]
+    extra_homes: Vec<ExtraHomeSpec>,
     #[serde(default)]
     overlays: Vec<OverlaySpec>,
     #[serde(default)]
@@ -331,6 +369,9 @@ pub struct LoadedConfig {
     pub host_runtimes_override: Option<Vec<RuntimeKind>>,
     /// Deny-list of runtimes from `host.toml` (applied alongside presence gating).
     pub host_skip_runtimes: Vec<RuntimeKind>,
+    /// Additional host-local runtime config homes declared via `[[extra_homes]]` in `host.toml`
+    /// (for multi-account launchers or T3 custom `homePath` profiles).
+    pub host_extra_homes: Vec<ResolvedExtraHome>,
     /// True when `host.toml` explicitly set `[t3] link_antigravity = false`.
     pub host_disabled_antigravity_link: bool,
     /// Non-fatal forward-compat warnings (e.g., unknown runtime names skipped).
@@ -393,6 +434,7 @@ impl LoadedConfig {
         let mut host_config_raw = None;
         let mut host_runtimes_override = None;
         let mut host_skip_runtimes = Vec::new();
+        let mut host_extra_homes = Vec::new();
         let mut host_disabled_antigravity_link = false;
         let mut host_overlay_specs = Vec::new();
 
@@ -435,6 +477,37 @@ impl LoadedConfig {
             if let Some(ref skip_list) = host.skip_runtimes {
                 host_skip_runtimes =
                     parse_strict_runtimes(skip_list, &candidate_host_path, "skip_runtimes")?;
+            }
+            let mut seen_extra_paths = BTreeSet::new();
+            for spec in &host.extra_homes {
+                let parsed_list = parse_strict_runtimes(
+                    std::slice::from_ref(&spec.runtime),
+                    &candidate_host_path,
+                    "extra_homes.runtime",
+                )?;
+                let rt = parsed_list[0];
+                let trimmed = spec.path.trim();
+                if trimmed.is_empty() {
+                    return Err(OnefoldError::Config(format!(
+                        "host config {} `extra_homes` entry for '{rt}' has an empty `path`",
+                        candidate_host_path.display()
+                    )));
+                }
+                let expanded = expand_tilde(Path::new(trimmed), &env.home_dir);
+                let config_home = if expanded.is_absolute() {
+                    absolutize_path(&expanded)?
+                } else {
+                    absolutize_path(&env.home_dir.join(expanded))?
+                };
+                let instruction_path = rt.instruction_path_for_home(&config_home);
+                assert_safe_target(&instruction_path, &env.home_dir)?;
+                if seen_extra_paths.insert(instruction_path.clone()) {
+                    host_extra_homes.push(ResolvedExtraHome {
+                        runtime: rt,
+                        config_home,
+                        instruction_path,
+                    });
+                }
             }
             if let Some(discover) = host.t3.discover {
                 manifest.t3.discover = discover;
@@ -501,12 +574,25 @@ impl LoadedConfig {
             });
         }
 
-        let effective_t3_state_dir = if let Some(ref custom) = manifest.t3.state_dir {
+        if !manifest.t3.discover && manifest.t3.link_antigravity {
+            return Err(OnefoldError::Config(
+                "contradictory [t3] configuration: `link_antigravity = true` requires `discover = true` (set `discover = true` or run `onefold t3 link-antigravity --apply` explicitly)".into(),
+            ));
+        }
+
+        let effective_t3_state_dir = if env.t3_state_dir_explicit {
+            env.t3_state_dir.clone()
+        } else if let Some(ref custom) = manifest.t3.state_dir {
             let trimmed = custom.trim();
             if trimmed.is_empty() {
                 env.t3_state_dir.clone()
             } else {
-                expand_tilde(Path::new(trimmed), &env.home_dir)
+                let expanded = expand_tilde(Path::new(trimmed), &env.home_dir);
+                if expanded.is_absolute() {
+                    absolutize_path(&expanded)?
+                } else {
+                    absolutize_path(&base_dir.join(expanded))?
+                }
             }
         } else {
             env.t3_state_dir.clone()
@@ -523,6 +609,7 @@ impl LoadedConfig {
             host_config_raw,
             host_runtimes_override,
             host_skip_runtimes,
+            host_extra_homes,
             host_disabled_antigravity_link,
             warnings,
         })
@@ -630,7 +717,8 @@ fn parse_strict_runtimes(
                 let hint = if let Some(suggestion) = suggest_runtime_typo(trimmed) {
                     format!("did you mean '{suggestion}'?")
                 } else {
-                    "expected one of: codex, claude, opencode, antigravity, cursor, grok".into()
+                    "expected one of: codex, claude, opencode, antigravity, cursor, grok, pi, kiro"
+                        .into()
                 };
                 return Err(OnefoldError::Config(format!(
                     "unknown runtime '{}' in {} `{field}` ({hint})",

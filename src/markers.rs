@@ -224,7 +224,12 @@ pub fn remove_block_with_preamble(
 }
 
 /// Return `true` when `text` starts at byte 0 (after optional UTF-8 BOM) with YAML frontmatter
-/// (`--- ... ---`) setting `alwaysApply: true`.
+/// (`--- ... ---`) setting a unique top-level (unindented) bare lowercase boolean
+/// `alwaysApply: true`.
+///
+/// Matches the strict parser in `cursor-agent` / T3 Grok Build: quoted `"true"`/`'true'`,
+/// uppercase `TRUE`/`True`, unspaced `true#comment`, nested indented keys under `metadata:`,
+/// and ambiguous duplicate `alwaysApply:` keys are all rejected.
 pub fn has_always_apply_frontmatter(text: &str) -> bool {
     let stripped = text.strip_prefix('\u{feff}').unwrap_or(text);
     let normalized = normalize_newlines(stripped);
@@ -242,22 +247,70 @@ pub fn has_always_apply_frontmatter(text: &str) -> bool {
         return false;
     };
 
+    let mut seen_count = 0usize;
     let mut always_apply = false;
+    for raw_line in &lines[1..close_idx] {
+        // Reject indented keys (e.g. `metadata:\n  alwaysApply: true`).
+        if raw_line.starts_with([' ', '\t']) {
+            continue;
+        }
+        let trimmed_end = raw_line.trim_end_matches([' ', '\t']);
+        if trimmed_end.is_empty() || trimmed_end.starts_with('#') {
+            continue;
+        }
+        let Some((raw_key, raw_val)) = trimmed_end.split_once(':') else {
+            continue;
+        };
+        if raw_key == "alwaysApply" {
+            seen_count += 1;
+            let val = raw_val.trim_start_matches([' ', '\t']);
+            let is_strict_true = val == "true"
+                || val.strip_prefix("true").is_some_and(|rest| {
+                    let after_ws = rest.trim_start_matches([' ', '\t']);
+                    rest.starts_with([' ', '\t']) && after_ws.starts_with('#')
+                });
+            always_apply = is_strict_true;
+        }
+    }
+    seen_count == 1 && always_apply
+}
+
+/// Detect Cursor `.mdc` frontmatter keys (`scopedTo`, `environments`, `disabledEnvironments`)
+/// that cause standalone `grok` to exclude the rule from local sessions.
+pub fn cursor_mdc_grok_exclusion_keys(text: &str) -> Vec<&'static str> {
+    let stripped = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let normalized = normalize_newlines(stripped);
+    let lines: Vec<&str> = normalized.split('\n').collect();
+    if lines.first().map(|l| l.trim_end()) != Some("---") {
+        return Vec::new();
+    }
+    let Some(close_idx) = lines.iter().enumerate().skip(1).find_map(|(idx, line)| {
+        if line.trim() == "---" {
+            Some(idx)
+        } else {
+            None
+        }
+    }) else {
+        return Vec::new();
+    };
+
+    let mut found = Vec::new();
     for raw_line in &lines[1..close_idx] {
         let trimmed = raw_line.trim();
         if trimmed.is_empty() || trimmed.starts_with('#') {
             continue;
         }
-        let Some((raw_key, raw_val)) = trimmed.split_once(':') else {
+        let Some((raw_key, _)) = trimmed.split_once(':') else {
             continue;
         };
-        if raw_key.trim() == "alwaysApply" {
-            let without_comment = raw_val.split('#').next().unwrap_or(raw_val).trim();
-            let unquoted = without_comment.trim_matches(['"', '\'']).trim();
-            always_apply = unquoted.eq_ignore_ascii_case("true");
+        let key = raw_key.trim();
+        for candidate in ["scopedTo", "environments", "disabledEnvironments"] {
+            if key == candidate && !found.contains(&candidate) {
+                found.push(candidate);
+            }
         }
     }
-    always_apply
+    found
 }
 
 /// Strip leading YAML frontmatter (`--- ... ---`) if present, returning the body remainder.
@@ -500,11 +553,35 @@ mod tests {
             "---\ndescription: test\nalwaysApply: false\n---\nbody\n"
         ));
         assert!(!has_always_apply_frontmatter(
+            "---\nalwaysApply: \"true\"\n---\nbody\n"
+        ));
+        assert!(!has_always_apply_frontmatter(
+            "---\nalwaysApply: 'true'\n---\nbody\n"
+        ));
+        assert!(!has_always_apply_frontmatter(
+            "---\nalwaysApply: TRUE\n---\nbody\n"
+        ));
+        assert!(!has_always_apply_frontmatter(
+            "---\nalwaysApply: true#comment\n---\nbody\n"
+        ));
+        assert!(!has_always_apply_frontmatter(
+            "---\nmetadata:\n  alwaysApply: true\n---\nbody\n"
+        ));
+        assert!(!has_always_apply_frontmatter(
+            "---\nalwaysApply: false\nalwaysApply: true\n---\nbody\n"
+        ));
+        assert!(!has_always_apply_frontmatter(
             "---\ndescription: missing flag\n---\nbody\n"
         ));
         assert!(!has_always_apply_frontmatter(
             "<!-- onefold:begin -->\n---\nalwaysApply: true\n---\n<!-- onefold:end -->\n"
         ));
         assert!(!has_always_apply_frontmatter("no frontmatter at all\n"));
+        assert_eq!(
+            cursor_mdc_grok_exclusion_keys(
+                "---\nalwaysApply: true\nmetadata:\n  scopedTo: [acct]\n  disabledEnvironments: [local]\n---\n"
+            ),
+            vec!["scopedTo", "disabledEnvironments"]
+        );
     }
 }

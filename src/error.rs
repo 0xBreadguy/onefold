@@ -39,6 +39,13 @@ pub enum OnefoldError {
         limit: usize,
     },
 
+    #[error("OpenCode instruction cap exceeded for {path}: {bytes} bytes > {limit} byte limit")]
+    OpencodeCapExceeded {
+        path: PathBuf,
+        bytes: usize,
+        limit: usize,
+    },
+
     #[error("concurrent writer lock held at {0}")]
     LockHeld(PathBuf),
 
@@ -148,6 +155,7 @@ impl OnefoldError {
             Self::MarkerConflict { .. } => "marker_conflict",
             Self::OwnershipConflict { .. } => "ownership_conflict",
             Self::AntigravityCapExceeded { .. } => "antigravity_cap_exceeded",
+            Self::OpencodeCapExceeded { .. } => "opencode_cap_exceeded",
             Self::LockHeld(_) => "lock_held",
             Self::Io { .. } => "io",
             Self::Toml { .. } => "toml",
@@ -160,6 +168,7 @@ impl OnefoldError {
             Self::MarkerConflict { path, .. }
             | Self::OwnershipConflict { path, .. }
             | Self::AntigravityCapExceeded { path, .. }
+            | Self::OpencodeCapExceeded { path, .. }
             | Self::Io { path, .. }
             | Self::Toml { path, .. }
             | Self::Json { path, .. } => Some(path.as_path()),
@@ -173,6 +182,11 @@ impl OnefoldError {
             Self::AntigravityCapExceeded { bytes, limit, .. } => Some(format!(
                 "Exceeds Antigravity limit by {} bytes. Run `onefold render --explain --runtime antigravity` to see managed vs. unmanaged byte counts, trim core.md or move detail into modules/, or exclude Antigravity on this host via `skip_runtimes = [\"antigravity\"]` in host.toml.",
                 bytes.saturating_sub(*limit)
+            )),
+            Self::OpencodeCapExceeded { bytes, limit, .. } => Some(format!(
+                "Exceeds OpenCode 512 KiB limit by {} bytes (OpenCode silently drops files above {} bytes). Run `onefold render --explain --runtime opencode`, trim unmanaged text or core.md, or exclude OpenCode via `skip_runtimes = [\"opencode\"]` in host.toml.",
+                bytes.saturating_sub(*limit),
+                limit
             )),
             Self::LockHeld(_) => Some(
                 "Another onefold process is writing state; wait for it to finish and retry.".into(),

@@ -5,8 +5,8 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 
 use crate::config::{
-    ANTIGRAVITY_RULE_BYTE_LIMIT, LoadedConfig, RuntimeKind, validate_module_id,
-    validate_portable_path_component,
+    ANTIGRAVITY_RULE_BYTE_LIMIT, LoadedConfig, OPENCODE_RULE_BYTE_LIMIT, RuntimeKind,
+    validate_module_id, validate_portable_path_component,
 };
 use crate::env::OnefoldEnv;
 use crate::error::{OnefoldError, Result};
@@ -89,6 +89,8 @@ pub struct RuntimeBudgetRow {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub antigravity_headroom: Option<isize>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub opencode_headroom: Option<isize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub measurement_error: Option<String>,
     pub included_modules: Vec<String>,
     pub excluded_modules: Vec<String>,
@@ -140,6 +142,8 @@ pub struct ExplainBudgetView {
     pub total_projected_bytes: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub antigravity_headroom: Option<isize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub opencode_headroom: Option<isize>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub measurement_error: Option<String>,
     pub included_modules: Vec<String>,
@@ -224,6 +228,24 @@ impl RenderedBundle {
             .expect("enabled runtime always has a rendered block")
     }
 
+    pub fn block_or_compile(&self, runtime: RuntimeKind) -> Result<RenderedBlock> {
+        if let Some(blk) = self.blocks_by_runtime.get(&runtime) {
+            return Ok(blk.clone());
+        }
+        let included: Vec<&ResolvedModule> = self
+            .modules
+            .iter()
+            .filter(|m| m.applies_to(runtime))
+            .collect();
+        let excluded: Vec<String> = self
+            .modules
+            .iter()
+            .filter(|m| !m.applies_to(runtime))
+            .map(|m| m.id.clone())
+            .collect();
+        compile_block(&self.core_fragments, &included, &excluded)
+    }
+
     pub fn budget_rows(
         &self,
         env: &OnefoldEnv,
@@ -234,35 +256,54 @@ impl RenderedBundle {
             if filter.is_some() && filter != Some(rt) {
                 continue;
             }
-            let target_path = rt.default_instruction_path(&env.home_dir);
-            let managed_block_bytes = blk.content.len() + 1; // + trailing newline
-            let measurement =
-                measure_projected_target(rt, &target_path, &env.home_dir, &blk.content);
-            let antigravity_headroom =
-                if rt == RuntimeKind::Antigravity && measurement.measurement_error.is_none() {
-                    Some(
-                        ANTIGRAVITY_RULE_BYTE_LIMIT as isize
-                            - measurement.total_projected_bytes as isize,
-                    )
-                } else {
-                    None
-                };
-            rows.push(RuntimeBudgetRow {
-                runtime: rt,
-                target_path,
-                core_bytes: blk.core_bytes,
-                index_bytes: blk.index_bytes,
-                managed_block_bytes,
-                existing_user_bytes: measurement.existing_user_bytes,
-                total_projected_bytes: measurement.total_projected_bytes,
-                antigravity_headroom,
-                measurement_error: measurement.measurement_error,
-                included_modules: blk.included_modules.clone(),
-                excluded_modules: blk.excluded_modules.clone(),
-                block_sha256: blk.sha256.clone(),
-            });
+            rows.push(self.build_budget_row(env, rt, blk));
+        }
+        if let Some(rt) = filter
+            && rows.is_empty()
+            && let Ok(blk) = self.block_or_compile(rt)
+        {
+            rows.push(self.build_budget_row(env, rt, &blk));
         }
         rows
+    }
+
+    fn build_budget_row(
+        &self,
+        env: &OnefoldEnv,
+        rt: RuntimeKind,
+        blk: &RenderedBlock,
+    ) -> RuntimeBudgetRow {
+        let target_path = rt.default_instruction_path(&env.home_dir);
+        let managed_block_bytes = blk.content.len() + 1; // + trailing newline
+        let measurement = measure_projected_target(rt, &target_path, &env.home_dir, &blk.content);
+        let antigravity_headroom = if rt == RuntimeKind::Antigravity
+            && measurement.measurement_error.is_none()
+        {
+            Some(ANTIGRAVITY_RULE_BYTE_LIMIT as isize - measurement.total_projected_bytes as isize)
+        } else {
+            None
+        };
+        let opencode_headroom =
+            if rt == RuntimeKind::Opencode && measurement.measurement_error.is_none() {
+                Some(OPENCODE_RULE_BYTE_LIMIT as isize - measurement.total_projected_bytes as isize)
+            } else {
+                None
+            };
+        RuntimeBudgetRow {
+            runtime: rt,
+            target_path,
+            core_bytes: blk.core_bytes,
+            index_bytes: blk.index_bytes,
+            managed_block_bytes,
+            existing_user_bytes: measurement.existing_user_bytes,
+            total_projected_bytes: measurement.total_projected_bytes,
+            antigravity_headroom,
+            opencode_headroom,
+            measurement_error: measurement.measurement_error,
+            included_modules: blk.included_modules.clone(),
+            excluded_modules: blk.excluded_modules.clone(),
+            block_sha256: blk.sha256.clone(),
+        }
     }
 
     pub fn explain_report(
@@ -286,6 +327,7 @@ impl RenderedBundle {
                 existing_user_bytes: row.existing_user_bytes,
                 total_projected_bytes: row.total_projected_bytes,
                 antigravity_headroom: row.antigravity_headroom,
+                opencode_headroom: row.opencode_headroom,
                 measurement_error: row.measurement_error,
                 included_modules: row.included_modules,
                 excluded_modules: row.excluded_modules,
@@ -484,7 +526,13 @@ impl RenderedBundle {
                     " | EXCEEDS Antigravity 24 KB cap by {} B!",
                     rem.unsigned_abs()
                 ),
-                None => String::new(),
+                None => match row.opencode_headroom {
+                    Some(rem) if rem < 0 => format!(
+                        " | EXCEEDS OpenCode 512 KiB cap by {} B!",
+                        rem.unsigned_abs()
+                    ),
+                    _ => String::new(),
+                },
             };
             out.push_str(&format!(
                 "    - {:<12} core={} B + index={} B + unmanaged={} B => total={} B{}{}\n",
@@ -656,6 +704,9 @@ pub fn render_bundle(env: &OnefoldEnv, loaded: &LoadedConfig) -> Result<Rendered
         loaded.manifest.runtimes.iter().copied().collect();
     if let Some(ref host_rts) = loaded.host_runtimes_override {
         render_runtimes.extend(host_rts.iter().copied());
+    }
+    for extra in &loaded.host_extra_homes {
+        render_runtimes.insert(extra.runtime);
     }
 
     let mut blocks_by_runtime = BTreeMap::new();

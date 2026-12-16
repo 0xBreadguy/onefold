@@ -18,7 +18,13 @@ fn onefold_cmd() -> Command {
         .env_remove("CLAUDE_CONFIG_DIR")
         .env_remove("GROK_HOME")
         .env_remove("GROK_CLAUDE_AGENTS_ENABLED")
-        .env_remove("GROK_CURSOR_RULES_ENABLED");
+        .env_remove("GROK_CURSOR_RULES_ENABLED")
+        .env_remove("OPENCODE_CONFIG_DIR")
+        .env_remove("XDG_CONFIG_HOME")
+        .env_remove("OPENCODE_DISABLE_CLAUDE_CODE")
+        .env_remove("OPENCODE_DISABLE_CLAUDE_CODE_PROMPT")
+        .env_remove("GEMINI_HOME")
+        .env_remove("PI_CODING_AGENT_DIR");
     cmd
 }
 
@@ -2221,5 +2227,349 @@ fn doctor_detects_grok_compat_double_and_triple_loading_and_clears_when_mitigate
             .iter()
             .any(|w| w.as_str().unwrap_or("").contains("GROK_HOME")),
         "expected GROK_HOME warning: {doc_grok_home_json}"
+    );
+}
+
+#[test]
+fn grok_zero_copy_module_mismatch_unreadable_config_and_mdc_exclusions_are_warned() {
+    let tmp = TempDir::new().unwrap();
+    let home = tmp.path();
+    seed_runtime_dirs(home, &[".claude", ".cursor", ".grok"]);
+    assert!(run_onefold(home, &["init"]).status.success());
+
+    // Add a grok-only module and a cursor-only module to test compat-only scope drift.
+    fs::write(
+        home.join(".config/onefold/modules/grok-only.md"),
+        "---\nwhen: Running standalone grok tasks\nruntimes: [grok]\n---\nGrok body.\n",
+    )
+    .unwrap();
+    fs::write(
+        home.join(".config/onefold/modules/cursor-only.md"),
+        "---\nwhen: Running Cursor tasks\nruntimes: [cursor]\n---\nCursor body.\n",
+    )
+    .unwrap();
+    assert!(run_onefold(home, &["install", "--apply"]).status.success());
+
+    // 1. Disable BOTH compat cells with no native `~/.grok/AGENTS.md` -> 0x warning!
+    let grok_cfg = home.join(".grok/config.toml");
+    fs::write(
+        &grok_cfg,
+        "[compat.claude]\nagents = false\n\n[compat.cursor]\nrules = false\n",
+    )
+    .unwrap();
+    let doc_0x = run_onefold(home, &["doctor", "--json"]);
+    assert!(doc_0x.status.success());
+    let doc_0x_json: serde_json::Value = serde_json::from_slice(&doc_0x.stdout).unwrap();
+    assert!(
+        doc_0x_json["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|w| w.as_str().unwrap_or("").contains("load 0x onefold")),
+        "expected 0x grok warning: {doc_0x_json}"
+    );
+
+    // 2. Re-enable cursor compat only -> 1x via cursor, warns about grok-only omitted & cursor-only leaked!
+    fs::write(&grok_cfg, "[compat.claude]\nagents = false\n").unwrap();
+    let doc_scope = run_onefold(home, &["doctor", "--json"]);
+    assert!(doc_scope.status.success());
+    let doc_scope_json: serde_json::Value = serde_json::from_slice(&doc_scope.stdout).unwrap();
+    assert!(
+        doc_scope_json["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|w| {
+                let s = w.as_str().unwrap_or("");
+                s.contains("grok-only") && s.contains("cursor-only")
+            }),
+        "expected compat scope mismatch warning: {doc_scope_json}"
+    );
+
+    // 3. `why --runtime grok` works even when grok is not in onefold.toml.
+    let why_grok = run_onefold(
+        home,
+        &["why", "--runtime", "grok", "standalone grok", "--json"],
+    );
+    assert!(
+        why_grok.status.success(),
+        "stderr: {}",
+        stderr_str(&why_grok)
+    );
+    let why_grok_json: serde_json::Value = serde_json::from_slice(&why_grok.stdout).unwrap();
+    assert_eq!(why_grok_json["runtimes"][0]["runtime"], "grok");
+    assert_eq!(why_grok_json["runtimes"][0]["active_on_host"], false);
+
+    // 4. Corrupt ~/.grok/config.toml surfaces a parse warning instead of failing silently.
+    fs::write(&grok_cfg, "[[invalid toml").unwrap();
+    let doc_bad_cfg = run_onefold(home, &["doctor", "--json"]);
+    assert!(doc_bad_cfg.status.success());
+    let doc_bad_cfg_json: serde_json::Value = serde_json::from_slice(&doc_bad_cfg.stdout).unwrap();
+    assert!(
+        doc_bad_cfg_json["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|w| w.as_str().unwrap_or("").contains("could not parse")),
+        "expected grok config parse warning: {doc_bad_cfg_json}"
+    );
+
+    // 5. Cursor `.mdc` with quoted `"true"` fails strict frontmatter validation in doctor & install.
+    let cursor_file = home.join(".cursor/rules/onefold.mdc");
+    let quoted = fs::read_to_string(&cursor_file)
+        .unwrap()
+        .replace("alwaysApply: true", "alwaysApply: \"true\"");
+    fs::write(&cursor_file, &quoted).unwrap();
+    let doc_quoted = run_onefold(home, &["doctor", "--json"]);
+    assert_eq!(doc_quoted.status.code(), Some(1));
+    let doc_quoted_json: serde_json::Value = serde_json::from_slice(&doc_quoted.stdout).unwrap();
+    assert_eq!(doc_quoted_json["ok"], false);
+    assert_eq!(doc_quoted_json["next_action"], "review");
+}
+
+#[test]
+fn opencode_512kib_cap_env_overrides_instructions_overlap_and_fallback_are_enforced() {
+    let tmp = TempDir::new().unwrap();
+    let home = tmp.path();
+    seed_runtime_dirs(home, &[".claude", ".config/opencode"]);
+    assert!(run_onefold(home, &["init"]).status.success());
+
+    // 1. OpenCode > 512 KiB fails closed on install and triggers review in doctor.
+    let oc_path = home.join(".config/opencode/AGENTS.md");
+    fs::write(&oc_path, "a".repeat(524_289)).unwrap();
+    let inst_over = run_onefold(home, &["install", "--apply", "--json"]);
+    assert_eq!(inst_over.status.code(), Some(1));
+    let inst_over_json: serde_json::Value = serde_json::from_slice(&inst_over.stdout).unwrap();
+    assert_eq!(inst_over_json["error"]["kind"], "opencode_cap_exceeded");
+
+    let doc_over = run_onefold(home, &["doctor", "--json"]);
+    assert_eq!(doc_over.status.code(), Some(1));
+    let doc_over_json: serde_json::Value = serde_json::from_slice(&doc_over.stdout).unwrap();
+    assert_eq!(doc_over_json["next_action"], "review");
+    fs::remove_file(&oc_path).unwrap();
+
+    // 2. Clean install, then opencode.json `instructions` pointing at ~/.claude/CLAUDE.md warns.
+    assert!(run_onefold(home, &["install", "--apply"]).status.success());
+    fs::write(
+        home.join(".config/opencode/opencode.json"),
+        r#"{ "instructions": ["~/.claude/CLAUDE.md"] }"#,
+    )
+    .unwrap();
+    let doc_dup = run_onefold(home, &["doctor", "--json"]);
+    assert!(doc_dup.status.success());
+    let doc_dup_json: serde_json::Value = serde_json::from_slice(&doc_dup.stdout).unwrap();
+    assert!(
+        doc_dup_json["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|w| w
+                .as_str()
+                .unwrap_or("")
+                .contains("load onefold 2x in OpenCode")),
+        "expected OpenCode instructions overlap warning: {doc_dup_json}"
+    );
+    fs::remove_file(home.join(".config/opencode/opencode.json")).unwrap();
+
+    // 3. XDG_CONFIG_HOME and OPENCODE_CONFIG_DIR overrides trigger warnings in doctor & install preview.
+    let alt_xdg = tmp.path().join("alt-xdg");
+    fs::create_dir_all(&alt_xdg).unwrap();
+    let inst_xdg = onefold_cmd()
+        .env("XDG_CONFIG_HOME", &alt_xdg)
+        .arg("--home")
+        .arg(home)
+        .args(["install", "--json"])
+        .output()
+        .unwrap();
+    assert!(inst_xdg.status.success());
+    let inst_xdg_json: serde_json::Value = serde_json::from_slice(&inst_xdg.stdout).unwrap();
+    assert!(
+        inst_xdg_json["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|w| w.as_str().unwrap_or("").contains("XDG_CONFIG_HOME")),
+        "expected XDG_CONFIG_HOME warning in install preview: {inst_xdg_json}"
+    );
+
+    // 4. Skipping opencode while ~/.claude/CLAUDE.md has onefold triggers fallback warning.
+    fs::write(
+        home.join(".local/share/onefold/host.toml"),
+        "schema = 1\nskip_runtimes = [\"opencode\"]\n",
+    )
+    .unwrap();
+    assert!(run_onefold(home, &["install", "--apply"]).status.success());
+    let doc_fb = run_onefold(home, &["doctor", "--json"]);
+    assert!(doc_fb.status.success());
+    let doc_fb_json: serde_json::Value = serde_json::from_slice(&doc_fb.stdout).unwrap();
+    assert!(
+        doc_fb_json["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|w| w.as_str().unwrap_or("").contains("fall back to")),
+        "expected OpenCode Claude fallback warning: {doc_fb_json}"
+    );
+}
+
+#[test]
+fn extra_homes_pi_kiro_t3_shadows_antigravity_siblings_and_t3_precedence_work() {
+    let tmp = TempDir::new().unwrap();
+    let home = tmp.path();
+    seed_runtime_dirs(
+        home,
+        &[".codex", ".claude", ".gemini/config", ".pi/agent", ".kiro"],
+    );
+    assert!(run_onefold(home, &["init"]).status.success());
+
+    // Opt into `pi` and `kiro` in onefold.toml, plus configure `[[extra_homes]]` in host.toml.
+    fs::write(
+        home.join(".config/onefold/onefold.toml"),
+        "schema = 1\nruntimes = [\"codex\", \"claude\", \"antigravity\", \"pi\", \"kiro\"]\n",
+    )
+    .unwrap();
+    let work_claude = home.join(".claude-work");
+    fs::create_dir_all(&work_claude).unwrap();
+    fs::create_dir_all(home.join(".local/share/onefold")).unwrap();
+    fs::write(
+        home.join(".local/share/onefold/host.toml"),
+        format!(
+            "schema = 1\n\n[[extra_homes]]\nruntime = \"claude\"\npath = \"{}\"\n",
+            work_claude.to_string_lossy().replace('\\', "\\\\")
+        ),
+    )
+    .unwrap();
+
+    let inst = run_onefold(home, &["install", "--apply", "--json"]);
+    assert!(inst.status.success(), "stderr: {}", stderr_str(&inst));
+    assert!(home.join(".pi/agent/AGENTS.md").is_file());
+    assert!(home.join(".kiro/steering/onefold.md").is_file());
+    assert!(work_claude.join("CLAUDE.md").is_file());
+
+    // Custom T3 homePath matching an `extra_homes` entry should NOT emit a custom_home_warning;
+    // an unsupported enabled T3 driver SHOULD emit an informational warning.
+    let t3_state = home.join(".t3/userdata");
+    fs::create_dir_all(&t3_state).unwrap();
+    fs::write(
+        t3_state.join("settings.json"),
+        serde_json::json!({
+            "providerInstances": {
+                "claude-work": {
+                    "driver": "claudeAgent",
+                    "enabled": true,
+                    "config": { "homePath": work_claude.to_string_lossy() }
+                },
+                "muse": { "driver": "muse", "enabled": true }
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    // Missing Codex shadow AGENTS.md symlink now triggers doctor failure (`next_action: review`).
+    let codex_shadow = t3_state.join("providers/codex/acct1/shadow");
+    fs::create_dir_all(&codex_shadow).unwrap();
+    let doc_shadow = run_onefold(home, &["doctor", "--json"]);
+    assert_eq!(doc_shadow.status.code(), Some(1));
+    let doc_shadow_json: serde_json::Value = serde_json::from_slice(&doc_shadow.stdout).unwrap();
+    assert_eq!(doc_shadow_json["next_action"], "review");
+    assert!(
+        doc_shadow_json["custom_home_warnings"]
+            .as_array()
+            .unwrap()
+            .is_empty(),
+        "extra_homes should satisfy custom_home_warnings: {doc_shadow_json}"
+    );
+    assert!(
+        doc_shadow_json["t3_findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f
+                .as_str()
+                .unwrap_or("")
+                .contains("missing AGENTS.md symlink")),
+        "expected missing Codex shadow finding: {doc_shadow_json}"
+    );
+    assert!(
+        doc_shadow_json["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|w| w
+                .as_str()
+                .unwrap_or("")
+                .contains("unsupported driver 'muse'")),
+        "expected unsupported driver warning: {doc_shadow_json}"
+    );
+    fs::remove_dir_all(t3_state.join("providers")).unwrap();
+
+    // Antigravity sibling duplicate + Claude rules duplicate warnings.
+    fs::write(
+        home.join(".gemini/GEMINI.md"),
+        "<!-- onefold:begin -->\ndup\n<!-- onefold:end -->\n",
+    )
+    .unwrap();
+    fs::create_dir_all(home.join(".claude/rules")).unwrap();
+    fs::write(
+        home.join(".claude/rules/dup.md"),
+        "<!-- onefold:begin -->\ndup\n<!-- onefold:end -->\n",
+    )
+    .unwrap();
+    let doc_sibs = run_onefold(home, &["doctor", "--json"]);
+    assert!(doc_sibs.status.success());
+    let doc_sibs_json: serde_json::Value = serde_json::from_slice(&doc_sibs.stdout).unwrap();
+    let warns = doc_sibs_json["warnings"].as_array().unwrap();
+    assert!(
+        warns.iter().any(|w| w
+            .as_str()
+            .unwrap_or("")
+            .contains("Antigravity sibling file")),
+        "expected Antigravity sibling warning: {doc_sibs_json}"
+    );
+    assert!(
+        warns
+            .iter()
+            .any(|w| w.as_str().unwrap_or("").contains("Claude rules file")),
+        "expected Claude rules duplicate warning: {doc_sibs_json}"
+    );
+
+    // Contradictory `[t3] discover = false` with `link_antigravity = true` fails closed.
+    fs::write(
+        home.join(".config/onefold/onefold.toml"),
+        "schema = 1\nruntimes = [\"codex\"]\n\n[t3]\ndiscover = false\nlink_antigravity = true\n",
+    )
+    .unwrap();
+    let bad_t3 = run_onefold(home, &["doctor", "--json"]);
+    assert_eq!(bad_t3.status.code(), Some(2));
+    assert!(stdout_str(&bad_t3).contains("contradictory [t3]"));
+
+    // Explicit `--t3-state-dir` overrides `[t3] state_dir` in manifest, and whitespace-only
+    // Codex `AGENTS.override.md` is ignored while non-empty override fails `why` AND `doctor`.
+    fs::write(
+        home.join(".config/onefold/onefold.toml"),
+        "schema = 1\nruntimes = [\"codex\"]\n\n[t3]\ndiscover = true\nstate_dir = \"~/wrong-t3\"\n",
+    )
+    .unwrap();
+    fs::remove_file(home.join(".local/share/onefold/host.toml")).unwrap();
+    assert!(run_onefold(home, &["install", "--apply"]).status.success());
+    fs::write(home.join(".codex/AGENTS.override.md"), "   \n\t\n").unwrap();
+    let doc_ws = onefold_cmd()
+        .arg("--home")
+        .arg(home)
+        .arg("--t3-state-dir")
+        .arg(&t3_state)
+        .args(["doctor", "--json"])
+        .output()
+        .unwrap();
+    assert!(doc_ws.status.success(), "stdout: {}", stdout_str(&doc_ws));
+
+    fs::write(home.join(".codex/AGENTS.override.md"), "# Real override\n").unwrap();
+    let why_ov = run_onefold(home, &["why", "--runtime", "codex", "fix bug", "--json"]);
+    assert!(why_ov.status.success());
+    let why_ov_json: serde_json::Value = serde_json::from_slice(&why_ov.stdout).unwrap();
+    assert_eq!(
+        why_ov_json["ok"], false,
+        "why must report ok:false when codex override shadows AGENTS.md: {why_ov_json}"
     );
 }

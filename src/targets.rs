@@ -40,8 +40,10 @@ pub struct TargetPlan {
 /// optional `<data_dir>/host.toml`, host presence gating, and read-only T3 discovery.
 ///
 /// Crucially:
-/// - `onefold` writes only to canonical shared runtime homes (`~/.codex`, `~/.claude`,
-///   `~/.config/opencode`, `~/.gemini/config`, `~/.cursor/rules/onefold.mdc`, `~/.grok`).
+/// - `onefold` writes to canonical shared runtime homes (`~/.codex`, `~/.claude`,
+///   `~/.config/opencode`, `~/.gemini/config`, `~/.cursor/rules/onefold.mdc`, plus opt-in
+///   `~/.grok`, `~/.pi/agent`, `~/.kiro/steering/onefold.md`) and any host-local
+///   `[[extra_homes]]` explicitly declared in `<data_dir>/host.toml`.
 /// - By default, runtimes are presence-gated: a runtime is targeted only if its
 ///   config home directory exists on this host or T3 discovery finds an enabled
 ///   provider instance / profile home for it. `onefold` never creates unused runtime
@@ -125,7 +127,20 @@ pub fn resolve_targets(env: &OnefoldEnv, loaded: &LoadedConfig) -> TargetPlan {
         }
     }
 
+    // Include any host-local `[[extra_homes]]` declared in `host.toml` (for multi-account
+    // launchers or T3 custom `homePath` profiles), deduplicated by instruction path.
+    for extra in &loaded.host_extra_homes {
+        if seen_paths.insert(extra.instruction_path.clone()) {
+            targets.push(RuntimeTarget {
+                runtime: extra.runtime,
+                config_home: extra.config_home.clone(),
+                instruction_path: extra.instruction_path.clone(),
+            });
+        }
+    }
+
     let mut custom_home_warnings = Vec::new();
+    let mut seen_custom_warnings = BTreeSet::new();
     if let Some(ref disc) = t3 {
         for inst in &disc.instances {
             if !inst.enabled {
@@ -133,12 +148,32 @@ pub fn resolve_targets(env: &OnefoldEnv, loaded: &LoadedConfig) -> TargetPlan {
             }
             if let Some(ref custom) = inst.custom_home_path {
                 let default_home = inst.runtime.default_config_home(&env.home_dir);
-                if custom != &default_home {
+                let custom_instr = inst.runtime.instruction_path_for_home(custom);
+                if custom != &default_home
+                    && !seen_paths.contains(&custom_instr)
+                    && seen_custom_warnings.insert((inst.id.clone(), custom.clone()))
+                {
                     custom_home_warnings.push(CustomHomeWarning {
                         instance_id: inst.id.clone(),
                         runtime: inst.runtime,
                         custom_home_path: custom.clone(),
                     });
+                }
+            }
+            for env_ov in &inst.env_home_overrides {
+                if let Some(ref custom) = env_ov.path {
+                    let default_home = env_ov.runtime.default_config_home(&env.home_dir);
+                    let custom_instr = env_ov.runtime.instruction_path_for_home(custom);
+                    if custom != &default_home
+                        && !seen_paths.contains(&custom_instr)
+                        && seen_custom_warnings.insert((inst.id.clone(), custom.clone()))
+                    {
+                        custom_home_warnings.push(CustomHomeWarning {
+                            instance_id: inst.id.clone(),
+                            runtime: env_ov.runtime,
+                            custom_home_path: custom.clone(),
+                        });
+                    }
                 }
             }
         }

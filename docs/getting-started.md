@@ -50,13 +50,18 @@ onefold init --import claude  # copies an existing runtime file into core.md (le
 
 ## 3. Skip or scope runtimes per machine (`host.toml`)
 
-By default, `onefold` targets `codex`, `claude`, `opencode`, `antigravity`, and `cursor` (`~/.cursor/rules/onefold.mdc` with `alwaysApply: true`, used by Cursor, `cursor-agent`, and T3 Code's Grok Build), and only writes to runtimes whose config directory exists on this host (or that are enabled in T3 Code), marking absent runtimes as `skipped` instead of creating unused dotfiles. Standalone `grok` CLI (`~/.grok/AGENTS.md`) remains supported as opt-in; because `grok` reads `~/.claude/CLAUDE.md` (`compat.claude.agents`) and `~/.cursor/rules/onefold.mdc` (`compat.cursor.rules`) by default, `onefold doctor` warns whenever standalone `grok` would load `onefold` more than once.
+By default, `onefold` targets `codex`, `claude`, `opencode`, `antigravity`, and `cursor` (`~/.cursor/rules/onefold.mdc` with `alwaysApply: true`, used by Cursor, `cursor-agent`, and T3 Code's Grok Build), and only writes to runtimes whose config directory exists on this host (or that are enabled in T3 Code), marking absent runtimes as `skipped` instead of creating unused dotfiles. Standalone `grok` CLI (`~/.grok/AGENTS.md`), `pi` (`~/.pi/agent/AGENTS.md`), and `kiro` (`~/.kiro/steering/onefold.md`) remain supported as opt-in runtimes; because `grok` reads `~/.claude/CLAUDE.md` (`compat.claude.agents`) and `~/.cursor/rules/onefold.mdc` (`compat.cursor.rules`) by default, `onefold doctor` warns whenever standalone `grok` would load `onefold` 0x, 2x, or 3x.
 
-If you want to exclude a runtime on a specific machine, create `~/.local/share/onefold/host.toml` (`%LOCALAPPDATA%\onefold\host.toml` on Windows; create the directory first if you haven't installed yet):
+If you want to exclude a runtime or manage additional account/profile homes on a specific machine, create `~/.local/share/onefold/host.toml` (`%LOCALAPPDATA%\onefold\host.toml` on Windows; create the directory first if you haven't installed yet):
 
 ```toml
 schema = 1
 skip_runtimes = ["cursor"]
+
+# Optional: manage extra account/profile homes (e.g. T3 custom homePath or multi-account shims)
+# [[extra_homes]]
+# runtime = "claude"
+# path = "~/.claude-work"
 ```
 
 You can also attach machine-specific overlays (like `~/work-onefold`) or `[t3]` overrides in `host.toml` so your Git-synced `onefold.toml` stays identical across machines. See the **[Multi-machine guide](multi-machine.md)** for details.
