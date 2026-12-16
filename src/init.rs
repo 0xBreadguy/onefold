@@ -9,7 +9,9 @@ use crate::fs_safe::{
     assert_safe_target, atomic_write, read_regular_optional, save_first_touch_backup,
     with_writer_lock,
 };
-use crate::markers::{RemoveOutcome, extract_block, remove_block};
+use crate::markers::{
+    RemoveOutcome, extract_block, remove_block_with_preamble, strip_yaml_frontmatter,
+};
 use crate::presets::build_starter;
 use crate::render::normalize_markdown;
 use crate::t3::{AntigravityBridgeState, discover_t3};
@@ -190,7 +192,11 @@ fn run_init_locked(
         )));
     }
 
-    let starter = build_starter(RuntimeKind::ALL, link_antigravity, include_examples);
+    let starter = build_starter(
+        RuntimeKind::DEFAULT_RUNTIMES,
+        link_antigravity,
+        include_examples,
+    );
 
     let manifest_path = env.config_dir.join("onefold.toml");
     let core_path = env.config_dir.join("core.md");
@@ -248,10 +254,22 @@ fn run_init_locked(
                 src_path.display()
             ))
         })?;
-        let cleaned = match remove_block(&raw, &src_path)? {
-            RemoveOutcome::NotPresent => normalize_markdown(&raw),
+        let cleaned = match remove_block_with_preamble(&raw, rt.default_preamble(), &src_path)? {
+            RemoveOutcome::NotPresent => {
+                if rt == RuntimeKind::Cursor {
+                    normalize_markdown(&strip_yaml_frontmatter(&raw))
+                } else {
+                    normalize_markdown(&raw)
+                }
+            }
             RemoveOutcome::DeleteFile => String::new(),
-            RemoveOutcome::Rewrite { new_content, .. } => normalize_markdown(&new_content),
+            RemoveOutcome::Rewrite { new_content, .. } => {
+                if rt == RuntimeKind::Cursor {
+                    normalize_markdown(&strip_yaml_frontmatter(&new_content))
+                } else {
+                    normalize_markdown(&new_content)
+                }
+            }
         };
         if cleaned.trim().is_empty() {
             return Err(OnefoldError::Config(format!(

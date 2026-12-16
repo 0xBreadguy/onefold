@@ -15,7 +15,10 @@ fn onefold_cmd() -> Command {
         .env_remove("ONEFOLD_DATA_DIR")
         .env_remove("ONEFOLD_T3_STATE_DIR")
         .env_remove("CODEX_HOME")
-        .env_remove("CLAUDE_CONFIG_DIR");
+        .env_remove("CLAUDE_CONFIG_DIR")
+        .env_remove("GROK_HOME")
+        .env_remove("GROK_CLAUDE_AGENTS_ENABLED")
+        .env_remove("GROK_CURSOR_RULES_ENABLED");
     cmd
 }
 
@@ -50,6 +53,7 @@ fn seed_all_runtime_dirs(home: &Path) {
             ".claude",
             ".config/opencode",
             ".gemini/config",
+            ".cursor",
             ".grok",
         ],
     );
@@ -1845,7 +1849,7 @@ fn portable_path_validation_rejects_case_collisions_and_windows_reserved_names()
 fn cli_flag_conflicts_doctor_projections_env_warnings_and_why_skip_filtering() {
     let tmp = TempDir::new().unwrap();
     let home = tmp.path();
-    seed_runtime_dirs(home, &[".codex", ".gemini/config", ".grok"]);
+    seed_runtime_dirs(home, &[".codex", ".gemini/config", ".cursor"]);
     assert!(run_onefold(home, &["init", "--examples"]).status.success());
 
     // 1. Clap enforces `--diff --apply` and `--unattended` without `--apply` as exit code 2 (usage).
@@ -1919,7 +1923,7 @@ fn cli_flag_conflicts_doctor_projections_env_warnings_and_why_skip_filtering() {
     // 4. `onefold why` omits runtimes skipped via host.toml unless explicitly requested with `--runtime`.
     fs::write(
         home.join(".local/share/onefold/host.toml"),
-        "schema = 1\nskip_runtimes = [\"grok\"]\n",
+        "schema = 1\nskip_runtimes = [\"cursor\"]\n",
     )
     .unwrap();
     let why_default = run_onefold(home, &["why", "UI layout", "--json"]);
@@ -1930,13 +1934,292 @@ fn cli_flag_conflicts_doctor_projections_env_warnings_and_why_skip_filtering() {
             .as_array()
             .unwrap()
             .iter()
-            .any(|r| r["runtime"] == "grok"),
-        "skipped runtime grok should be omitted from default `why` output: {why_json}"
+            .any(|r| r["runtime"] == "cursor"),
+        "skipped runtime cursor should be omitted from default `why` output: {why_json}"
     );
-    let why_explicit = run_onefold(home, &["why", "--runtime", "grok", "UI layout", "--json"]);
+    let why_explicit = run_onefold(home, &["why", "--runtime", "cursor", "UI layout", "--json"]);
     assert!(why_explicit.status.success());
     let why_explicit_json: serde_json::Value =
         serde_json::from_slice(&why_explicit.stdout).unwrap();
     assert_eq!(why_explicit_json["runtimes"].as_array().unwrap().len(), 1);
-    assert_eq!(why_explicit_json["runtimes"][0]["runtime"], "grok");
+    assert_eq!(why_explicit_json["runtimes"][0]["runtime"], "cursor");
+}
+
+#[test]
+fn cursor_target_mdc_frontmatter_lifecycle_and_t3_gating() {
+    let tmp = TempDir::new().unwrap();
+    let home = tmp.path();
+
+    // Seed T3 settings.json with active `cursor` ("Grok Build") AND stale legacy `grok` ACP entry,
+    // without creating `~/.cursor` or `~/.grok` on disk.
+    let t3_dir = home.join(".t3/userdata");
+    fs::create_dir_all(&t3_dir).unwrap();
+    fs::write(
+        t3_dir.join("settings.json"),
+        r#"{
+  "providerInstances": {
+    "cursor": { "driver": "cursor", "enabled": true },
+    "grok": { "driver": "grok", "enabled": true }
+  }
+}"#,
+    )
+    .unwrap();
+
+    assert!(run_onefold(home, &["init"]).status.success());
+    // Default manifest includes `cursor` and omits opt-in `grok`.
+    let manifest_raw = fs::read_to_string(home.join(".config/onefold/onefold.toml")).unwrap();
+    assert!(manifest_raw.contains("\"cursor\""), "{manifest_raw}");
+    assert!(!manifest_raw.contains("\"grok\""), "{manifest_raw}");
+
+    // Even if a manifest explicitly lists `"grok"`, stale T3 `driver: "grok"` must NOT
+    // trigger presence gating when `~/.grok` is absent, whereas `driver: "cursor"` DOES.
+    fs::write(
+        home.join(".config/onefold/onefold.toml"),
+        "schema = 1\nruntimes = [\"cursor\", \"grok\"]\n",
+    )
+    .unwrap();
+
+    let diff_out = run_onefold(home, &["install", "--diff", "--json"]);
+    assert!(
+        diff_out.status.success(),
+        "stderr: {}",
+        stderr_str(&diff_out)
+    );
+    let diff_json: serde_json::Value = serde_json::from_slice(&diff_out.stdout).unwrap();
+    let diff_targets = diff_json["targets"].as_array().unwrap();
+    assert_eq!(diff_targets.len(), 1, "{diff_json}");
+    assert_eq!(diff_targets[0]["runtime"], "cursor");
+    assert_eq!(diff_targets[0]["status"], "create");
+    assert!(
+        diff_targets[0]["diff"]
+            .as_str()
+            .unwrap()
+            .contains("alwaysApply: true"),
+        "expected alwaysApply frontmatter in create diff: {diff_json}"
+    );
+    assert!(
+        diff_json["skipped_runtimes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|s| s["runtime"] == "grok"),
+        "legacy T3 grok entry must not activate grok without ~/.grok: {diff_json}"
+    );
+
+    // Apply creates `~/.cursor/rules/onefold.mdc` cleanly with 0 unmanaged bytes & 0 preserved lines.
+    let apply_out = run_onefold(home, &["install", "--apply", "--json"]);
+    assert!(
+        apply_out.status.success(),
+        "stderr: {}",
+        stderr_str(&apply_out)
+    );
+    let apply_json: serde_json::Value = serde_json::from_slice(&apply_out.stdout).unwrap();
+    assert_eq!(apply_json["targets"][0]["runtime"], "cursor");
+    assert_eq!(apply_json["targets"][0]["preserved_user_lines"], 0);
+    assert_eq!(apply_json["targets"][0]["unmanaged_bytes"], 0);
+    assert!(!home.join(".grok").exists());
+
+    let cursor_file = home.join(".cursor/rules/onefold.mdc");
+    let content = fs::read_to_string(&cursor_file).unwrap();
+    assert!(content.starts_with("---\n"));
+    assert!(content.contains("alwaysApply: true\n---"));
+    assert!(content.contains("<!-- onefold:begin -->"));
+
+    let doc_ok = run_onefold(home, &["doctor", "--json"]);
+    assert!(doc_ok.status.success(), "stdout: {}", stdout_str(&doc_ok));
+    let doc_ok_json: serde_json::Value = serde_json::from_slice(&doc_ok.stdout).unwrap();
+    assert_eq!(doc_ok_json["ok"], true);
+    assert!(
+        doc_ok_json["warnings"].as_array().unwrap().is_empty(),
+        "no warnings expected without ~/.grok: {doc_ok_json}"
+    );
+
+    // Updating source core.md updates `onefold.mdc` in place with 0 false preserved user lines.
+    fs::write(
+        home.join(".config/onefold/core.md"),
+        "# Core\nUpdated rule for Cursor.\n",
+    )
+    .unwrap();
+    let update_out = run_onefold(home, &["install", "--apply", "--json"]);
+    assert!(update_out.status.success());
+    let update_json: serde_json::Value = serde_json::from_slice(&update_out.stdout).unwrap();
+    assert_eq!(update_json["targets"][0]["action"], "update");
+    assert_eq!(update_json["targets"][0]["preserved_user_lines"], 0);
+
+    // Editing `alwaysApply: true` -> `alwaysApply: false` triggers doctor conflict and fails install closed.
+    let broken = fs::read_to_string(&cursor_file)
+        .unwrap()
+        .replace("alwaysApply: true", "alwaysApply: false");
+    fs::write(&cursor_file, &broken).unwrap();
+
+    let doc_bad = run_onefold(home, &["doctor", "--json"]);
+    assert_eq!(doc_bad.status.code(), Some(1));
+    let doc_bad_json: serde_json::Value = serde_json::from_slice(&doc_bad.stdout).unwrap();
+    assert_eq!(doc_bad_json["ok"], false);
+    assert_eq!(doc_bad_json["next_action"], "review");
+    assert_eq!(doc_bad_json["targets"][0]["health"], "conflict");
+    assert!(
+        doc_bad_json["targets"][0]["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f.as_str().unwrap_or("").contains("alwaysApply: true")),
+        "expected alwaysApply finding: {doc_bad_json}"
+    );
+
+    let install_bad = run_onefold(home, &["install", "--apply", "--json"]);
+    assert_eq!(install_bad.status.code(), Some(1));
+    let install_bad_json: serde_json::Value = serde_json::from_slice(&install_bad.stdout).unwrap();
+    assert_eq!(install_bad_json["error"]["kind"], "ownership_conflict");
+
+    // Restore valid frontmatter -> clean uninstall deletes `onefold.mdc` (no empty stub left behind).
+    fs::write(
+        &cursor_file,
+        broken.replace("alwaysApply: false", "alwaysApply: true"),
+    )
+    .unwrap();
+    let uninst = run_onefold(home, &["uninstall", "--apply", "--json"]);
+    assert!(uninst.status.success(), "stderr: {}", stderr_str(&uninst));
+    assert!(
+        !cursor_file.exists(),
+        "clean uninstall should remove onefold.mdc"
+    );
+
+    // Reinstall, append custom user prose below managed block -> uninstall preserves frontmatter + prose.
+    assert!(run_onefold(home, &["install", "--apply"]).status.success());
+    let with_notes = format!(
+        "{}\n# Custom Cursor rule\nKeep diffs small.\n",
+        fs::read_to_string(&cursor_file).unwrap()
+    );
+    fs::write(&cursor_file, with_notes).unwrap();
+    assert!(
+        run_onefold(home, &["uninstall", "--apply"])
+            .status
+            .success()
+    );
+    let remaining = fs::read_to_string(&cursor_file).unwrap();
+    assert!(remaining.contains("alwaysApply: true"));
+    assert!(remaining.contains("# Custom Cursor rule\nKeep diffs small."));
+    assert!(!remaining.contains("<!-- onefold:begin -->"));
+
+    // `--import cursor` strips YAML frontmatter when importing into core.md.
+    let imp = run_onefold(home, &["init", "--import", "cursor", "--force", "--json"]);
+    assert!(imp.status.success(), "stderr: {}", stderr_str(&imp));
+    let imported_core = fs::read_to_string(home.join(".config/onefold/core.md")).unwrap();
+    assert!(!imported_core.contains("alwaysApply:"));
+    assert!(imported_core.contains("# Custom Cursor rule\nKeep diffs small."));
+}
+
+#[test]
+fn doctor_detects_grok_compat_double_and_triple_loading_and_clears_when_mitigated() {
+    let tmp = TempDir::new().unwrap();
+    let home = tmp.path();
+    seed_runtime_dirs(home, &[".claude", ".cursor", ".grok"]);
+    assert!(run_onefold(home, &["init"]).status.success());
+    assert!(run_onefold(home, &["install", "--apply"]).status.success());
+
+    // 1. Default init has claude + cursor (no grok in manifest), but `~/.grok` exists:
+    //    standalone grok loads BOTH `~/.claude/CLAUDE.md` and `~/.cursor/rules/onefold.mdc` -> 2x warning.
+    let doc_2x = run_onefold(home, &["doctor", "--json"]);
+    assert!(doc_2x.status.success(), "stdout: {}", stdout_str(&doc_2x));
+    let doc_2x_json: serde_json::Value = serde_json::from_slice(&doc_2x.stdout).unwrap();
+    assert_eq!(doc_2x_json["ok"], true);
+    assert!(
+        doc_2x_json["warnings"].as_array().unwrap().iter().any(|w| {
+            let s = w.as_str().unwrap_or("");
+            s.contains("load onefold 2x")
+                && s.contains("compat.claude.agents")
+                && s.contains("compat.cursor.rules")
+        }),
+        "expected 2x claude+cursor grok warning: {doc_2x_json}"
+    );
+
+    // 2. Opting into `"grok"` in onefold.toml creates `~/.grok/AGENTS.md` -> 3x warning.
+    fs::write(
+        home.join(".config/onefold/onefold.toml"),
+        "schema = 1\nruntimes = [\"claude\", \"cursor\", \"grok\"]\n",
+    )
+    .unwrap();
+    assert!(run_onefold(home, &["install", "--apply"]).status.success());
+
+    let doc_3x = run_onefold(home, &["doctor", "--json"]);
+    assert!(doc_3x.status.success());
+    let doc_3x_json: serde_json::Value = serde_json::from_slice(&doc_3x.stdout).unwrap();
+    assert!(
+        doc_3x_json["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|w| w.as_str().unwrap_or("").contains("load onefold 3x")),
+        "expected 3x grok warning: {doc_3x_json}"
+    );
+
+    // 3. Disabling only `[compat.claude] agents = false` in `~/.grok/config.toml` drops 3x -> 2x (grok + cursor).
+    let grok_cfg = home.join(".grok/config.toml");
+    fs::write(&grok_cfg, "[compat.claude]\nagents = false\n").unwrap();
+    let doc_gc = run_onefold(home, &["doctor", "--json"]);
+    assert!(doc_gc.status.success());
+    let doc_gc_json: serde_json::Value = serde_json::from_slice(&doc_gc.stdout).unwrap();
+    assert!(
+        doc_gc_json["warnings"].as_array().unwrap().iter().any(|w| {
+            let s = w.as_str().unwrap_or("");
+            s.contains("load onefold 2x") && s.contains("compat.cursor.rules")
+        }),
+        "expected 2x grok+cursor warning: {doc_gc_json}"
+    );
+
+    // 4. Disabling both compat cells in `~/.grok/config.toml` clears the warning completely.
+    fs::write(
+        &grok_cfg,
+        "[compat.claude]\nagents = false\n\n[compat.cursor]\nrules = false\n",
+    )
+    .unwrap();
+    let doc_clean = run_onefold(home, &["doctor", "--json"]);
+    assert!(doc_clean.status.success());
+    let doc_clean_json: serde_json::Value = serde_json::from_slice(&doc_clean.stdout).unwrap();
+    assert!(
+        doc_clean_json["warnings"].as_array().unwrap().is_empty(),
+        "expected zero warnings after disabling both compat cells: {doc_clean_json}"
+    );
+
+    // 5. Env var overrides (`GROK_CLAUDE_AGENTS_ENABLED`, `GROK_CURSOR_RULES_ENABLED`) also clear it.
+    fs::remove_file(&grok_cfg).unwrap();
+    let doc_env = onefold_cmd()
+        .env("GROK_CLAUDE_AGENTS_ENABLED", "false")
+        .env("GROK_CURSOR_RULES_ENABLED", "0")
+        .arg("--home")
+        .arg(home)
+        .args(["doctor", "--json"])
+        .output()
+        .unwrap();
+    assert!(doc_env.status.success());
+    let doc_env_json: serde_json::Value = serde_json::from_slice(&doc_env.stdout).unwrap();
+    assert!(
+        doc_env_json["warnings"].as_array().unwrap().is_empty(),
+        "expected env overrides to silence grok overlap warning: {doc_env_json}"
+    );
+
+    // 6. GROK_HOME env override warning fires when `grok` is active.
+    let custom_grok = tmp.path().join("custom-grok-home");
+    fs::create_dir_all(&custom_grok).unwrap();
+    let doc_grok_home = onefold_cmd()
+        .env("GROK_HOME", &custom_grok)
+        .env("GROK_CLAUDE_AGENTS_ENABLED", "false")
+        .env("GROK_CURSOR_RULES_ENABLED", "false")
+        .arg("--home")
+        .arg(home)
+        .args(["doctor", "--json"])
+        .output()
+        .unwrap();
+    assert!(doc_grok_home.status.success());
+    let doc_grok_home_json: serde_json::Value =
+        serde_json::from_slice(&doc_grok_home.stdout).unwrap();
+    assert!(
+        doc_grok_home_json["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|w| w.as_str().unwrap_or("").contains("GROK_HOME")),
+        "expected GROK_HOME warning: {doc_grok_home_json}"
+    );
 }

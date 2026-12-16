@@ -1,16 +1,16 @@
 # Install a prebuilt onefold binary from GitHub Releases on Windows with SHA-256 verification.
 #
 # Usage:
-#   irm https://raw.githubusercontent.com/0xBreadguy/onefold/v0.2.1/scripts/install.ps1 | iex
+#   irm https://raw.githubusercontent.com/0xBreadguy/onefold/v0.2.2/scripts/install.ps1 | iex
 #
 # Optional environment overrides:
-#   $env:ONEFOLD_VERSION     = "v0.2.1"
+#   $env:ONEFOLD_VERSION     = "v0.2.2"
 #   $env:ONEFOLD_INSTALL_DIR = "$env:LOCALAPPDATA\onefold\bin"
 
 $ErrorActionPreference = "Stop"
 
 $Repo = "0xBreadguy/onefold"
-$Version = if ($env:ONEFOLD_VERSION) { $env:ONEFOLD_VERSION } else { "v0.2.1" }
+$Version = if ($env:ONEFOLD_VERSION) { $env:ONEFOLD_VERSION } else { "v0.2.2" }
 $InstallDir = if ($env:ONEFOLD_INSTALL_DIR) { $env:ONEFOLD_INSTALL_DIR } else { Join-Path $env:LOCALAPPDATA "onefold\bin" }
 
 if ([Environment]::Is64BitOperatingSystem -ne $true) {

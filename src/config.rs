@@ -19,16 +19,31 @@ pub enum RuntimeKind {
     Claude,
     Opencode,
     Antigravity,
+    Cursor,
     Grok,
 }
 
 impl RuntimeKind {
+    /// Every runtime recognized by onefold (used for discovery scans and validation).
     pub const ALL: &'static [RuntimeKind] = &[
         RuntimeKind::Codex,
         RuntimeKind::Claude,
         RuntimeKind::Opencode,
         RuntimeKind::Antigravity,
+        RuntimeKind::Cursor,
         RuntimeKind::Grok,
+    ];
+
+    /// Default runtimes written by `onefold init` and used when `runtimes` is omitted.
+    /// Standalone `grok` (`~/.grok/AGENTS.md`) remains supported as opt-in because T3 Code's
+    /// active Grok Build provider uses `cursor` (`~/.cursor/rules/onefold.mdc`) and standalone
+    /// `grok` reads `~/.cursor/rules/onefold.mdc` and `~/.claude/CLAUDE.md` by default.
+    pub const DEFAULT_RUNTIMES: &'static [RuntimeKind] = &[
+        RuntimeKind::Codex,
+        RuntimeKind::Claude,
+        RuntimeKind::Opencode,
+        RuntimeKind::Antigravity,
+        RuntimeKind::Cursor,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -37,6 +52,7 @@ impl RuntimeKind {
             RuntimeKind::Claude => "claude",
             RuntimeKind::Opencode => "opencode",
             RuntimeKind::Antigravity => "antigravity",
+            RuntimeKind::Cursor => "cursor",
             RuntimeKind::Grok => "grok",
         }
     }
@@ -44,6 +60,7 @@ impl RuntimeKind {
     pub fn instruction_filename(self) -> &'static str {
         match self {
             RuntimeKind::Claude => "CLAUDE.md",
+            RuntimeKind::Cursor => "onefold.mdc",
             RuntimeKind::Codex
             | RuntimeKind::Opencode
             | RuntimeKind::Antigravity
@@ -57,22 +74,38 @@ impl RuntimeKind {
             RuntimeKind::Claude => home_dir.join(".claude"),
             RuntimeKind::Opencode => home_dir.join(".config").join("opencode"),
             RuntimeKind::Antigravity => home_dir.join(".gemini").join("config"),
+            RuntimeKind::Cursor => home_dir.join(".cursor"),
             RuntimeKind::Grok => home_dir.join(".grok"),
         }
     }
 
     pub fn default_instruction_path(self, home_dir: &Path) -> PathBuf {
-        self.default_config_home(home_dir)
-            .join(self.instruction_filename())
+        match self {
+            RuntimeKind::Cursor => self
+                .default_config_home(home_dir)
+                .join("rules")
+                .join(self.instruction_filename()),
+            _ => self
+                .default_config_home(home_dir)
+                .join(self.instruction_filename()),
+        }
     }
 
-    pub fn probe_binary(self) -> &'static str {
+    pub fn default_preamble(self) -> Option<&'static str> {
         match self {
-            RuntimeKind::Codex => "codex",
-            RuntimeKind::Claude => "claude",
-            RuntimeKind::Opencode => "opencode",
-            RuntimeKind::Antigravity => "agy",
-            RuntimeKind::Grok => "grok",
+            RuntimeKind::Cursor => Some(crate::markers::CURSOR_MDC_FRONTMATTER),
+            _ => None,
+        }
+    }
+
+    pub fn probe_binaries(self) -> &'static [&'static str] {
+        match self {
+            RuntimeKind::Codex => &["codex"],
+            RuntimeKind::Claude => &["claude"],
+            RuntimeKind::Opencode => &["opencode"],
+            RuntimeKind::Antigravity => &["agy"],
+            RuntimeKind::Cursor => &["cursor-agent", "cursor"],
+            RuntimeKind::Grok => &["grok"],
         }
     }
 }
@@ -90,6 +123,8 @@ pub const KNOWN_RUNTIME_ALIASES: &[(&str, &str)] = &[
     ("opencode", "opencode"),
     ("antigravity", "antigravity"),
     ("agy", "antigravity"),
+    ("cursor", "cursor"),
+    ("cursor-agent", "cursor"),
     ("grok", "grok"),
     ("grok-build", "grok"),
 ];
@@ -148,9 +183,10 @@ impl FromStr for RuntimeKind {
             "claude" | "claude-code" => Ok(RuntimeKind::Claude),
             "opencode" => Ok(RuntimeKind::Opencode),
             "antigravity" | "agy" => Ok(RuntimeKind::Antigravity),
+            "cursor" | "cursor-agent" => Ok(RuntimeKind::Cursor),
             "grok" | "grok-build" => Ok(RuntimeKind::Grok),
             other => Err(OnefoldError::Config(format!(
-                "unknown runtime '{other}' (expected one of: codex, claude, opencode, antigravity, grok)"
+                "unknown runtime '{other}' (expected one of: codex, claude, opencode, antigravity, cursor, grok)"
             ))),
         }
     }
@@ -206,7 +242,7 @@ fn default_schema() -> u32 {
     CURRENT_MANIFEST_SCHEMA
 }
 fn default_runtimes() -> Vec<RuntimeKind> {
-    RuntimeKind::ALL.to_vec()
+    RuntimeKind::DEFAULT_RUNTIMES.to_vec()
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -249,7 +285,7 @@ struct RawOnefoldManifest {
 }
 
 fn default_runtime_strings() -> Vec<String> {
-    RuntimeKind::ALL
+    RuntimeKind::DEFAULT_RUNTIMES
         .iter()
         .map(|r| r.as_str().to_string())
         .collect()
@@ -594,7 +630,7 @@ fn parse_strict_runtimes(
                 let hint = if let Some(suggestion) = suggest_runtime_typo(trimmed) {
                     format!("did you mean '{suggestion}'?")
                 } else {
-                    "expected one of: codex, claude, opencode, antigravity, grok".into()
+                    "expected one of: codex, claude, opencode, antigravity, cursor, grok".into()
                 };
                 return Err(OnefoldError::Config(format!(
                     "unknown runtime '{}' in {} `{field}` ({hint})",
@@ -759,8 +795,13 @@ mod tests {
     fn typo_suggestions_catch_near_misses_without_flagging_future_names() {
         assert_eq!(suggest_runtime_typo("claud"), Some("claude"));
         assert_eq!(suggest_runtime_typo("grock"), Some("grok"));
+        assert_eq!(suggest_runtime_typo("cursr"), Some("cursor"));
         assert_eq!(suggest_runtime_typo("antigravtiy"), Some("antigravity"));
         assert_eq!(suggest_runtime_typo("cody"), None);
         assert_eq!(suggest_runtime_typo("future-runtime"), None);
+        assert_eq!(
+            RuntimeKind::from_str("cursor-agent").unwrap(),
+            RuntimeKind::Cursor
+        );
     }
 }

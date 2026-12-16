@@ -2,16 +2,16 @@
 # Install a prebuilt onefold binary from GitHub Releases with SHA-256 verification.
 #
 # Usage:
-#   curl -fsSL https://raw.githubusercontent.com/0xBreadguy/onefold/v0.2.1/scripts/install.sh | sh
+#   curl -fsSL https://raw.githubusercontent.com/0xBreadguy/onefold/v0.2.2/scripts/install.sh | sh
 #
 # Optional environment overrides:
-#   ONEFOLD_VERSION=v0.2.1            Release tag to install (default: v0.2.1)
+#   ONEFOLD_VERSION=v0.2.2            Release tag to install (default: v0.2.2)
 #   ONEFOLD_INSTALL_DIR=~/.local/bin  Destination directory (default: $HOME/.local/bin)
 
 set -eu
 
 REPO="0xBreadguy/onefold"
-DEFAULT_VERSION="v0.2.1"
+DEFAULT_VERSION="v0.2.2"
 VERSION="${ONEFOLD_VERSION:-$DEFAULT_VERSION}"
 INSTALL_DIR="${ONEFOLD_INSTALL_DIR:-$HOME/.local/bin}"
 

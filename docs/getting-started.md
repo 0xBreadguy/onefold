@@ -10,12 +10,12 @@ This guide walks through installing `onefold`, initializing your context folder,
 
 ```sh
 # macOS (arm64/x64) & Linux (x64/arm64) — verifies SHA-256 checksum
-curl -fsSL https://raw.githubusercontent.com/0xBreadguy/onefold/v0.2.1/scripts/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/0xBreadguy/onefold/v0.2.2/scripts/install.sh | sh
 ```
 
 ```powershell
 # Windows (x64) — verifies SHA-256 checksum
-irm https://raw.githubusercontent.com/0xBreadguy/onefold/v0.2.1/scripts/install.ps1 | iex
+irm https://raw.githubusercontent.com/0xBreadguy/onefold/v0.2.2/scripts/install.ps1 | iex
 ```
 
 Both installers verify the downloaded archive against `SHA256SUMS.txt` before placing the binary in `~/.local/bin/onefold` (Unix) or `%LOCALAPPDATA%\onefold\bin\onefold.exe` (Windows). You can also grab archives directly from [GitHub Releases](https://github.com/0xBreadguy/onefold/releases).
@@ -25,7 +25,7 @@ Both installers verify the downloaded archive against `SHA256SUMS.txt` before pl
 Distro packages (`apt`, `dnf`, etc.) are often older than Rust 1.88, so install Rust with `rustup` if building from source:
 
 ```sh
-cargo install --locked --git https://github.com/0xBreadguy/onefold --tag v0.2.1
+cargo install --locked --git https://github.com/0xBreadguy/onefold --tag v0.2.2
 # or from a local checkout:
 cargo install --locked --path .
 ```
@@ -50,13 +50,13 @@ onefold init --import claude  # copies an existing runtime file into core.md (le
 
 ## 3. Skip or scope runtimes per machine (`host.toml`)
 
-By default, `onefold` only targets runtimes whose config directory exists on this host (or that are enabled in T3 Code), marking absent runtimes as `skipped` instead of creating unused dotfiles.
+By default, `onefold` targets `codex`, `claude`, `opencode`, `antigravity`, and `cursor` (`~/.cursor/rules/onefold.mdc` with `alwaysApply: true`, used by Cursor, `cursor-agent`, and T3 Code's Grok Build), and only writes to runtimes whose config directory exists on this host (or that are enabled in T3 Code), marking absent runtimes as `skipped` instead of creating unused dotfiles. Standalone `grok` CLI (`~/.grok/AGENTS.md`) remains supported as opt-in; because `grok` reads `~/.claude/CLAUDE.md` (`compat.claude.agents`) and `~/.cursor/rules/onefold.mdc` (`compat.cursor.rules`) by default, `onefold doctor` warns whenever standalone `grok` would load `onefold` more than once.
 
-If you want to exclude a runtime on a specific machine—for example, if Grok Build already reads `~/.claude/CLAUDE.md` via its compatibility toggle—create `~/.local/share/onefold/host.toml` (`%LOCALAPPDATA%\onefold\host.toml` on Windows; create the directory first if you haven't installed yet):
+If you want to exclude a runtime on a specific machine, create `~/.local/share/onefold/host.toml` (`%LOCALAPPDATA%\onefold\host.toml` on Windows; create the directory first if you haven't installed yet):
 
 ```toml
 schema = 1
-skip_runtimes = ["grok"]
+skip_runtimes = ["cursor"]
 ```
 
 You can also attach machine-specific overlays (like `~/work-onefold`) or `[t3]` overrides in `host.toml` so your Git-synced `onefold.toml` stays identical across machines. See the **[Multi-machine guide](multi-machine.md)** for details.

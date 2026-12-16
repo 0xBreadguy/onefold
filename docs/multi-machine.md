@@ -38,18 +38,18 @@ Install `onefold` natively on each machine from [GitHub Releases](https://github
 
 ```sh
 # Linux / macOS
-curl -fsSL https://raw.githubusercontent.com/0xBreadguy/onefold/v0.2.1/scripts/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/0xBreadguy/onefold/v0.2.2/scripts/install.sh | sh
 ```
 
 ```powershell
 # Windows (PowerShell)
-irm https://raw.githubusercontent.com/0xBreadguy/onefold/v0.2.1/scripts/install.ps1 | iex
+irm https://raw.githubusercontent.com/0xBreadguy/onefold/v0.2.2/scripts/install.ps1 | iex
 ```
 
 Or build from source (Rust 1.88+ via `rustup`):
 
 ```sh
-cargo install --locked --git https://github.com/0xBreadguy/onefold --tag v0.2.1
+cargo install --locked --git https://github.com/0xBreadguy/onefold --tag v0.2.2
 ```
 
 *(Never commit binaries into your context repo.)*
@@ -69,8 +69,8 @@ cargo install --locked --git https://github.com/0xBreadguy/onefold --tag v0.2.1
 
 By default, `onefold` intersects the `runtimes` listed in `onefold.toml` with the runtimes actually present on the current machine:
 
-- A runtime is **present** if its config directory exists (`~/.codex`, `~/.claude`, `~/.config/opencode`, `~/.gemini/config`, `~/.grok`) **or** T3 Code discovery finds an enabled provider instance / profile home for it.
-- `onefold` **never creates unused runtime directories** (such as `~/.grok/` on a headless server that only runs Codex and Claude).
+- A runtime is **present** if its config directory exists (`~/.codex`, `~/.claude`, `~/.config/opencode`, `~/.gemini/config`, `~/.cursor`, or opt-in `~/.grok`) **or** T3 Code discovery finds an enabled provider instance / profile home for it.
+- `onefold` **never creates unused runtime directories** (such as `~/.cursor/` on a headless server that only runs Codex and Claude).
 - Absent runtimes appear explicitly as `skipped` in `onefold install`, `onefold render --explain`, and `onefold doctor`.
 - To opt a brand-new runtime in before its first launch, either run the tool once, create its directory (`mkdir -p ~/.codex`), or declare `runtimes` explicitly in `host.toml`.
 

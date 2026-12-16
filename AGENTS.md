@@ -1,6 +1,6 @@
 # AGENTS.md — onefold
 
-`onefold` is a `#![forbid(unsafe_code)]`, single-binary portable context compiler for T3 Code runtimes (Codex, Claude Code, OpenCode, Antigravity, Grok Build). It compiles `core.md` + frontmatter `modules/` into runtime instruction files with marked-block preservation, SHA-256 receipts, and multi-machine host overrides.
+`onefold` is a `#![forbid(unsafe_code)]`, single-binary portable context compiler for T3 Code runtimes (Codex, Claude Code, OpenCode, Antigravity, Cursor / Grok Build, plus opt-in standalone Grok CLI). It compiles `core.md` + frontmatter `modules/` into runtime instruction files with marked-block preservation, SHA-256 receipts, and multi-machine host overrides.
 
 **Scope boundary:** T3 Code owns threads, worktrees, and native MCP wiring; MCP gateways own remote credentials; skill managers own procedural `SKILL.md` packages; project repos own repo rules. `onefold` touches zero credentials and zero runtime auth/MCP configs.
 

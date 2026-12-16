@@ -14,7 +14,7 @@ use crate::frontmatter::parse_module_markdown;
 use crate::fs_safe::{
     MAX_CONFIG_FILE_BYTES, read_bounded_bytes, read_bounded_string, read_regular_optional,
 };
-use crate::markers::{extract_block, splice_block};
+use crate::markers::{extract_block, is_only_canonical_preamble, splice_block_with_preamble};
 use crate::targets::{SkippedRuntime, TargetPlan};
 
 pub const MARKER_BEGIN: &str = "<!-- onefold:begin -->";
@@ -236,7 +236,8 @@ impl RenderedBundle {
             }
             let target_path = rt.default_instruction_path(&env.home_dir);
             let managed_block_bytes = blk.content.len() + 1; // + trailing newline
-            let measurement = measure_projected_target(&target_path, &env.home_dir, &blk.content);
+            let measurement =
+                measure_projected_target(rt, &target_path, &env.home_dir, &blk.content);
             let antigravity_headroom =
                 if rt == RuntimeKind::Antigravity && measurement.measurement_error.is_none() {
                     Some(
@@ -1123,16 +1124,21 @@ struct TargetMeasurement {
 }
 
 fn measure_projected_target(
+    runtime: RuntimeKind,
     target_path: &Path,
     home_dir: &Path,
     compiled_block: &str,
 ) -> TargetMeasurement {
-    let managed_with_nl = compiled_block.len() + 1;
+    let preamble = runtime.default_preamble();
+    let default_created_len =
+        splice_block_with_preamble(None, compiled_block, preamble, target_path)
+            .map(|o| o.new_content.len())
+            .unwrap_or(compiled_block.len() + 1);
     let bytes = match read_regular_optional(target_path, home_dir) {
         Ok(None) => {
             return TargetMeasurement {
                 existing_user_bytes: 0,
-                total_projected_bytes: managed_with_nl,
+                total_projected_bytes: default_created_len,
                 measurement_error: None,
             };
         }
@@ -1140,7 +1146,7 @@ fn measure_projected_target(
         Err(err) => {
             return TargetMeasurement {
                 existing_user_bytes: 0,
-                total_projected_bytes: managed_with_nl,
+                total_projected_bytes: default_created_len,
                 measurement_error: Some(err.to_string()),
             };
         }
@@ -1150,7 +1156,7 @@ fn measure_projected_target(
         Err(_) => {
             return TargetMeasurement {
                 existing_user_bytes: 0,
-                total_projected_bytes: managed_with_nl,
+                total_projected_bytes: default_created_len,
                 measurement_error: Some(format!(
                     "instruction file is not valid UTF-8: {}",
                     target_path.display()
@@ -1161,28 +1167,41 @@ fn measure_projected_target(
     let normalized = normalize_newlines(&text);
     let existing_user_bytes = match extract_block(&normalized, target_path) {
         Ok(Some((start, end, _))) => {
-            let before = normalized[..start].trim_end_matches('\n');
-            let after = normalized[end..]
-                .trim_start_matches('\n')
-                .trim_end_matches('\n');
-            match (before.is_empty(), after.is_empty()) {
-                (true, true) => 0,
-                (false, true) => before.len(),
-                (true, false) => after.len(),
-                (false, false) => before.len() + 2 + after.len(),
+            if preamble.is_some_and(|p| {
+                is_only_canonical_preamble(&normalized[..start], &normalized[end..], p)
+            }) {
+                0
+            } else {
+                let before = normalized[..start].trim_end_matches('\n');
+                let after = normalized[end..]
+                    .trim_start_matches('\n')
+                    .trim_end_matches('\n');
+                match (before.is_empty(), after.is_empty()) {
+                    (true, true) => 0,
+                    (false, true) => before.len(),
+                    (true, false) => after.len(),
+                    (false, false) => before.len() + 2 + after.len(),
+                }
             }
         }
-        Ok(None) => normalized.trim_end_matches('\n').len(),
+        Ok(None) => {
+            let trimmed = normalized.trim_end_matches('\n');
+            if preamble.is_some_and(|p| trimmed.trim() == p) {
+                0
+            } else {
+                trimmed.len()
+            }
+        }
         Err(err) => {
             return TargetMeasurement {
                 existing_user_bytes: 0,
-                total_projected_bytes: managed_with_nl,
+                total_projected_bytes: default_created_len,
                 measurement_error: Some(err.to_string()),
             };
         }
     };
 
-    match splice_block(Some(&text), compiled_block, target_path) {
+    match splice_block_with_preamble(Some(&text), compiled_block, preamble, target_path) {
         Ok(outcome) => TargetMeasurement {
             existing_user_bytes,
             total_projected_bytes: outcome.new_content.len(),
@@ -1190,7 +1209,7 @@ fn measure_projected_target(
         },
         Err(err) => TargetMeasurement {
             existing_user_bytes,
-            total_projected_bytes: managed_with_nl,
+            total_projected_bytes: default_created_len,
             measurement_error: Some(err.to_string()),
         },
     }

@@ -5,6 +5,11 @@ use serde::Serialize;
 use crate::error::{OnefoldError, Result};
 use crate::render::{MARKER_BEGIN, MARKER_END, normalize_newlines, sha256_hex};
 
+/// Canonical YAML frontmatter for `~/.cursor/rules/onefold.mdc` so Cursor / `cursor-agent`
+/// (and Grok Build) loads global instructions unconditionally across all workspaces.
+pub const CURSOR_MDC_FRONTMATTER: &str =
+    "---\ndescription: Onefold managed global instructions\nalwaysApply: true\n---";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SpliceAction {
@@ -148,6 +153,141 @@ pub fn splice_block(existing: Option<&str>, new_block: &str, path: &Path) -> Res
     }
 }
 
+/// Splice `new_block` into `existing` with an optional runtime file preamble (such as
+/// Cursor's `alwaysApply: true` `.mdc` YAML frontmatter).
+///
+/// - When creating a new file (or populating an empty/whitespace-only file), prepends
+///   `preamble` followed by a blank line before `new_block`.
+/// - When updating an existing file, never mutates content outside the managed markers,
+///   and avoids counting the exact canonical `preamble` as preserved user-authored lines.
+pub fn splice_block_with_preamble(
+    existing: Option<&str>,
+    new_block: &str,
+    preamble: Option<&str>,
+    path: &Path,
+) -> Result<SpliceOutcome> {
+    let Some(p) = preamble else {
+        return splice_block(existing, new_block, path);
+    };
+    let new_block_norm = normalize_newlines(new_block);
+
+    let Some(raw) = existing else {
+        return Ok(SpliceOutcome {
+            action: SpliceAction::Create,
+            new_content: format!("{p}\n\n{new_block_norm}\n"),
+            existing_block: None,
+            existing_block_sha256: None,
+            preserved_user_lines: 0,
+        });
+    };
+
+    if raw.trim_end_matches(['\r', '\n']).is_empty() {
+        return Ok(SpliceOutcome {
+            action: SpliceAction::Append,
+            new_content: format!("{p}\n\n{new_block_norm}\n"),
+            existing_block: None,
+            existing_block_sha256: None,
+            preserved_user_lines: 0,
+        });
+    }
+
+    let mut outcome = splice_block(Some(raw), &new_block_norm, path)?;
+    match find_block_span(raw, path)? {
+        Some((start, end, _)) => {
+            if is_only_canonical_preamble(&raw[..start], &raw[end..], p) {
+                outcome.preserved_user_lines = 0;
+            }
+        }
+        None => {
+            if normalize_newlines(raw).trim() == p {
+                outcome.preserved_user_lines = 0;
+            }
+        }
+    }
+    Ok(outcome)
+}
+
+/// Remove only the `<!-- onefold:begin --> ... <!-- onefold:end -->` block, deleting the file
+/// when only the canonical runtime `preamble` (if any) would remain.
+pub fn remove_block_with_preamble(
+    existing: &str,
+    preamble: Option<&str>,
+    path: &Path,
+) -> Result<RemoveOutcome> {
+    let outcome = remove_block(existing, path)?;
+    if let (Some(p), RemoveOutcome::Rewrite { new_content, .. }) = (preamble, &outcome)
+        && normalize_newlines(new_content).trim() == p
+    {
+        return Ok(RemoveOutcome::DeleteFile);
+    }
+    Ok(outcome)
+}
+
+/// Return `true` when `text` starts at byte 0 (after optional UTF-8 BOM) with YAML frontmatter
+/// (`--- ... ---`) setting `alwaysApply: true`.
+pub fn has_always_apply_frontmatter(text: &str) -> bool {
+    let stripped = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let normalized = normalize_newlines(stripped);
+    let lines: Vec<&str> = normalized.split('\n').collect();
+    if lines.first().map(|l| l.trim_end()) != Some("---") {
+        return false;
+    }
+    let Some(close_idx) = lines.iter().enumerate().skip(1).find_map(|(idx, line)| {
+        if line.trim() == "---" {
+            Some(idx)
+        } else {
+            None
+        }
+    }) else {
+        return false;
+    };
+
+    let mut always_apply = false;
+    for raw_line in &lines[1..close_idx] {
+        let trimmed = raw_line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let Some((raw_key, raw_val)) = trimmed.split_once(':') else {
+            continue;
+        };
+        if raw_key.trim() == "alwaysApply" {
+            let without_comment = raw_val.split('#').next().unwrap_or(raw_val).trim();
+            let unquoted = without_comment.trim_matches(['"', '\'']).trim();
+            always_apply = unquoted.eq_ignore_ascii_case("true");
+        }
+    }
+    always_apply
+}
+
+/// Strip leading YAML frontmatter (`--- ... ---`) if present, returning the body remainder.
+pub fn strip_yaml_frontmatter(text: &str) -> String {
+    let stripped = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let normalized = normalize_newlines(stripped);
+    let lines: Vec<&str> = normalized.split('\n').collect();
+    if lines.first().map(|l| l.trim_end()) != Some("---") {
+        return normalized;
+    }
+    let Some(close_idx) = lines.iter().enumerate().skip(1).find_map(|(idx, line)| {
+        if line.trim() == "---" {
+            Some(idx)
+        } else {
+            None
+        }
+    }) else {
+        return normalized;
+    };
+    lines[close_idx + 1..]
+        .join("\n")
+        .trim_start_matches('\n')
+        .to_string()
+}
+
+pub fn is_only_canonical_preamble(before: &str, after: &str, preamble: &str) -> bool {
+    after.trim_matches(['\r', '\n']).is_empty()
+        && normalize_newlines(before).trim() == preamble.trim()
+}
+
 /// Remove only the `<!-- onefold:begin --> ... <!-- onefold:end -->` block, preserving all user text
 /// and line endings outside the markers.
 pub fn remove_block(existing: &str, path: &Path) -> Result<RemoveOutcome> {
@@ -271,5 +411,100 @@ mod tests {
                 preserved_user_lines: 3,
             }
         );
+    }
+
+    #[test]
+    fn cursor_mdc_preamble_create_update_and_clean_delete() {
+        let block = format!("{MARKER_BEGIN}\n# Core\nHello\n{MARKER_END}");
+        let p = Path::new("/tmp/onefold.mdc");
+
+        let created =
+            splice_block_with_preamble(None, &block, Some(CURSOR_MDC_FRONTMATTER), p).unwrap();
+        assert_eq!(created.action, SpliceAction::Create);
+        assert_eq!(created.preserved_user_lines, 0);
+        assert!(has_always_apply_frontmatter(&created.new_content));
+        assert!(created.new_content.starts_with("---\n"));
+
+        // Re-splicing identical block is unchanged and reports 0 preserved user lines.
+        let unchanged = splice_block_with_preamble(
+            Some(&created.new_content),
+            &block,
+            Some(CURSOR_MDC_FRONTMATTER),
+            p,
+        )
+        .unwrap();
+        assert_eq!(unchanged.action, SpliceAction::Unchanged);
+        assert_eq!(unchanged.preserved_user_lines, 0);
+
+        // Updating block keeps frontmatter and reports 0 preserved user lines.
+        let block2 = format!("{MARKER_BEGIN}\n# Core\nUpdated\n{MARKER_END}");
+        let updated = splice_block_with_preamble(
+            Some(&created.new_content),
+            &block2,
+            Some(CURSOR_MDC_FRONTMATTER),
+            p,
+        )
+        .unwrap();
+        assert_eq!(updated.action, SpliceAction::Update);
+        assert_eq!(updated.preserved_user_lines, 0);
+        assert!(has_always_apply_frontmatter(&updated.new_content));
+
+        // Removing block when only canonical frontmatter remains deletes the file cleanly.
+        let removed =
+            remove_block_with_preamble(&updated.new_content, Some(CURSOR_MDC_FRONTMATTER), p)
+                .unwrap();
+        assert_eq!(removed, RemoveOutcome::DeleteFile);
+    }
+
+    #[test]
+    fn cursor_mdc_preserves_custom_user_prose_on_uninstall() {
+        let block = format!("{MARKER_BEGIN}\n# Core\nHello\n{MARKER_END}");
+        let p = Path::new("/tmp/onefold.mdc");
+        let existing =
+            format!("{CURSOR_MDC_FRONTMATTER}\n\n{block}\n\n# Personal Cursor note\nKeep this.\n");
+
+        let updated_block = format!("{MARKER_BEGIN}\n# Core\nUpdated\n{MARKER_END}");
+        let spliced = splice_block_with_preamble(
+            Some(&existing),
+            &updated_block,
+            Some(CURSOR_MDC_FRONTMATTER),
+            p,
+        )
+        .unwrap();
+        assert_eq!(spliced.action, SpliceAction::Update);
+        assert!(spliced.preserved_user_lines > 0);
+        assert!(spliced.new_content.contains("# Personal Cursor note"));
+
+        let removed =
+            remove_block_with_preamble(&spliced.new_content, Some(CURSOR_MDC_FRONTMATTER), p)
+                .unwrap();
+        match removed {
+            RemoveOutcome::Rewrite { new_content, .. } => {
+                assert!(has_always_apply_frontmatter(&new_content));
+                assert!(new_content.contains("# Personal Cursor note\nKeep this."));
+                assert!(!new_content.contains(MARKER_BEGIN));
+            }
+            other => panic!("expected Rewrite preserving custom notes, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn validates_always_apply_frontmatter_strictly() {
+        assert!(has_always_apply_frontmatter(
+            "---\ndescription: test\nalwaysApply: true\n---\nbody\n"
+        ));
+        assert!(has_always_apply_frontmatter(
+            "\u{feff}---\r\nalwaysApply: true # always on\r\n---\r\nbody\r\n"
+        ));
+        assert!(!has_always_apply_frontmatter(
+            "---\ndescription: test\nalwaysApply: false\n---\nbody\n"
+        ));
+        assert!(!has_always_apply_frontmatter(
+            "---\ndescription: missing flag\n---\nbody\n"
+        ));
+        assert!(!has_always_apply_frontmatter(
+            "<!-- onefold:begin -->\n---\nalwaysApply: true\n---\n<!-- onefold:end -->\n"
+        ));
+        assert!(!has_always_apply_frontmatter("no frontmatter at all\n"));
     }
 }
