@@ -10,12 +10,12 @@ This guide walks through installing `onefold`, initializing your context folder,
 
 ```sh
 # macOS (arm64/x64) & Linux (x64/arm64) — verifies SHA-256 checksum
-curl -fsSL https://raw.githubusercontent.com/0xBreadguy/onefold/v0.2.1/scripts/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/0xBreadguy/onefold/v0.2.2/scripts/install.sh | sh
 ```
 
 ```powershell
 # Windows (x64) — verifies SHA-256 checksum
-irm https://raw.githubusercontent.com/0xBreadguy/onefold/v0.2.1/scripts/install.ps1 | iex
+irm https://raw.githubusercontent.com/0xBreadguy/onefold/v0.2.2/scripts/install.ps1 | iex
 ```
 
 Both installers verify the downloaded archive against `SHA256SUMS.txt` before placing the binary in `~/.local/bin/onefold` (Unix) or `%LOCALAPPDATA%\onefold\bin\onefold.exe` (Windows). You can also grab archives directly from [GitHub Releases](https://github.com/0xBreadguy/onefold/releases).
@@ -25,7 +25,7 @@ Both installers verify the downloaded archive against `SHA256SUMS.txt` before pl
 Distro packages (`apt`, `dnf`, etc.) are often older than Rust 1.88, so install Rust with `rustup` if building from source:
 
 ```sh
-cargo install --locked --git https://github.com/0xBreadguy/onefold --tag v0.2.1
+cargo install --locked --git https://github.com/0xBreadguy/onefold --tag v0.2.2
 # or from a local checkout:
 cargo install --locked --path .
 ```

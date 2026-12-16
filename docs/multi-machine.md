@@ -38,18 +38,18 @@ Install `onefold` natively on each machine from [GitHub Releases](https://github
 
 ```sh
 # Linux / macOS
-curl -fsSL https://raw.githubusercontent.com/0xBreadguy/onefold/v0.2.1/scripts/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/0xBreadguy/onefold/v0.2.2/scripts/install.sh | sh
 ```
 
 ```powershell
 # Windows (PowerShell)
-irm https://raw.githubusercontent.com/0xBreadguy/onefold/v0.2.1/scripts/install.ps1 | iex
+irm https://raw.githubusercontent.com/0xBreadguy/onefold/v0.2.2/scripts/install.ps1 | iex
 ```
 
 Or build from source (Rust 1.88+ via `rustup`):
 
 ```sh
-cargo install --locked --git https://github.com/0xBreadguy/onefold --tag v0.2.1
+cargo install --locked --git https://github.com/0xBreadguy/onefold --tag v0.2.2
 ```
 
 *(Never commit binaries into your context repo.)*
