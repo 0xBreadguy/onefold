@@ -6,7 +6,7 @@
 
 # onefold
 
-[![Release](https://img.shields.io/badge/release-v0.2.2-E85D3F?style=flat-square&labelColor=0D0E11)](https://github.com/0xBreadguy/onefold/releases)
+[![Release](https://img.shields.io/badge/release-v0.2.3-E85D3F?style=flat-square&labelColor=0D0E11)](https://github.com/0xBreadguy/onefold/releases)
 [![Platforms](https://img.shields.io/badge/platforms-macOS%20%C2%B7%20Linux%20%C2%B7%20Windows-262933?style=flat-square&labelColor=0D0E11)](https://github.com/0xBreadguy/onefold/releases)
 [![License: MIT](https://img.shields.io/badge/license-MIT-262933?style=flat-square&labelColor=0D0E11)](LICENSE)
 
@@ -129,12 +129,12 @@ Multiple modules may apply to a single task. Load every relevant module with you
 
 ```sh
 # macOS (arm64/x64) & Linux (x64/arm64) - verifies SHA-256 checksum
-curl -fsSL https://raw.githubusercontent.com/0xBreadguy/onefold/v0.2.2/scripts/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/0xBreadguy/onefold/v0.2.3/scripts/install.sh | sh
 ```
 
 ```powershell
 # Windows (x64) - verifies SHA-256 checksum
-irm https://raw.githubusercontent.com/0xBreadguy/onefold/v0.2.2/scripts/install.ps1 | iex
+irm https://raw.githubusercontent.com/0xBreadguy/onefold/v0.2.3/scripts/install.ps1 | iex
 ```
 
 <details>
@@ -143,7 +143,7 @@ irm https://raw.githubusercontent.com/0xBreadguy/onefold/v0.2.2/scripts/install.
 Install Rust 1.88+ via `rustup` (distro `apt`/`dnf` packages are often older), then:
 
 ```sh
-cargo install --locked --git https://github.com/0xBreadguy/onefold --tag v0.2.2
+cargo install --locked --git https://github.com/0xBreadguy/onefold --tag v0.2.3
 # or from a local checkout:
 cargo install --locked --path .
 ```
